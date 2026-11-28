@@ -52,9 +52,7 @@ def test_get_database_url_from_env(monkeypatch):
 
 
 def test_get_database_url_from_env_with_sqlalchemy_driver(monkeypatch):
-    monkeypatch.setenv(
-        "DATABASE_URL", "postgresql+psycopg2://envuser:envpass@localhost:5432/envdb"
-    )
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg2://envuser:envpass@localhost:5432/envdb")
     assert get_database_url() == "postgresql://envuser:envpass@localhost:5432/envdb"
 
 

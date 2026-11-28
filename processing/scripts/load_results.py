@@ -18,8 +18,7 @@ from skyhaler_processing.loader import (
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Load ambrosia score and NO2 rasters into PostGIS "
-            "(periods, risk_cells, no2_cells)."
+            "Load ambrosia score and NO2 rasters into PostGIS (periods, risk_cells, no2_cells)."
         )
     )
     parser.add_argument(
@@ -38,9 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--risk", type=Path, help="Optional pre-computed risk GeoTIFF.")
     parser.add_argument("--start-date", type=str, help="Period start date (YYYY-MM-DD).")
     parser.add_argument("--end-date", type=str, help="Period end date (YYYY-MM-DD).")
-    parser.add_argument(
-        "--label", type=str, help="Period label (e.g. 2025-07-01_2025-07-10)."
-    )
+    parser.add_argument("--label", type=str, help="Period label (e.g. 2025-07-01_2025-07-10).")
     parser.add_argument(
         "--resolution",
         type=float,

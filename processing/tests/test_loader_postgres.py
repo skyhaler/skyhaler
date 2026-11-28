@@ -17,9 +17,7 @@ from skyhaler_processing.loader import PeriodInput, get_database_url, run_loader
 
 DATABASE_URL = os.getenv("SKYHALER_TEST_DATABASE_URL")
 
-pytestmark = pytest.mark.skipif(
-    not DATABASE_URL, reason="SKYHALER_TEST_DATABASE_URL is not set"
-)
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="SKYHALER_TEST_DATABASE_URL is not set")
 
 
 def _write_raster(path: Path, data: object, transform: object) -> None:

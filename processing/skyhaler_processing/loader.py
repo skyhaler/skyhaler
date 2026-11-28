@@ -233,9 +233,7 @@ def read_and_align_rasters(
     if period.no2_norm_raster is not None:
         provided_norm = _reproject_to_grid(period.no2_norm_raster)
         provided_valid = _valid_mask(provided_norm)
-        no2_norm_arr = np.where(
-            provided_valid, np.clip(provided_norm, 0.0, 1.0), no2_norm_arr
-        )
+        no2_norm_arr = np.where(provided_valid, np.clip(provided_norm, 0.0, 1.0), no2_norm_arr)
 
     risk_arr = None
     if period.risk_raster is not None:
@@ -467,8 +465,7 @@ def discover_periods_from_dir(data_dir: Path, config: Config) -> list[PeriodInpu
     silently skipped, so a partial export cannot masquerade as a successful load.
     """
     config_periods = {
-        f"{start.isoformat()}_{end.isoformat()}": (start, end)
-        for start, end in config.periods()
+        f"{start.isoformat()}_{end.isoformat()}": (start, end) for start, end in config.periods()
     }
     discovered: list[PeriodInput] = []
     for sub in sorted(data_dir.iterdir()):
