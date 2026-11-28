@@ -164,6 +164,11 @@ class ExportConfig(_Section):
 class RiskConfig(_Section):
     k: float = Field(ge=0.0)
     thresholds: tuple[float, float] = Field(description="low/medium and medium/high class breaks")
+    resolution_m: float = Field(
+        ge=0.0,
+        default=100.0,
+        description="cell size in metres used by the PostGIS loader; 0 keeps the native resolution",
+    )
 
     @field_validator("thresholds")
     @classmethod

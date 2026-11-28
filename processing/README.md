@@ -16,7 +16,7 @@ read values from it and never hard-code dates, area, thresholds or `k`.
 | `sentinel2` | GEE collection, Cloud Score+ collection/band/threshold, spectral `indices` |
 | `sentinel1` / `sentinel5p` | GEE collections, QA filters, polarisations, NO2 scaling |
 | `export` | Export `destination` (`asset` or `drive`), `asset_folder`, `drive_folder`, `quicklook_dir` |
-| `risk` | Weight `k` and low/medium/high class thresholds |
+| `risk` | Weight `k`, low/medium/high class thresholds and the DB loader `resolution_m` |
 
 Secrets and per-person values come from environment variables (or the repo-root `.env`, see
 `.env.example`), never from `config.yaml`:
@@ -135,12 +135,27 @@ Same options as the Sentinel-2 export (`--overwrite`, `--wait`, `--poll-seconds`
 modified Copernicus Sentinel-1 data (ESA), processed with Google Earth Engine; keep exports and
 thumbnails private.
 
+## PostGIS loader (task #18)
+
+`scripts/load_results.py` reads the score/NO2 rasters, reprojects them onto the shared, snapped
+metric grid, and loads `periods`, `model_runs`, `risk_cells` and `no2_cells`. NO2 is scaled with
+`sentinel5p.normalise_percentiles`; the Drive fill value `-9999` is masked. The whole load runs in a
+single transaction, so `--truncate` is safe to repeat.
+
+```bash
+pip install -e ".[loader]"
+python scripts/load_results.py --data-dir ../data/results --truncate
+```
+
+See the repo-root `README.md` for the data layout, flags and the PostGIS integration test. The
+processing CI job installs the `loader` extra so the raster path is exercised too.
+
 ## Development
 
 ```bash
 cd processing
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,loader]"
 ruff check . && ruff format --check .
 pytest -v
 ```

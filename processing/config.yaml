@@ -46,3 +46,4 @@ export:
 risk:
   k: 0.5 # Weight of the NO2 term when combining with the pollen-source score
   thresholds: [0.33, 0.66] # Class breaks: < 0.33 low, 0.33-0.66 medium, >= 0.66 high
+  resolution_m: 100 # Cell size used by the DB loader when aggregating rasters; 0 = native

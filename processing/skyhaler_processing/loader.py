@@ -1,0 +1,575 @@
+"""Load ambrosia score and NO2 rasters into PostGIS (periods, risk_cells, no2_cells)."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import warnings
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+import yaml
+from dotenv import load_dotenv
+
+from skyhaler_processing.config import Config, load_config
+from skyhaler_processing.grid import NODATA, snap_grid
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# SQLAlchemy uses ``postgresql+psycopg2://``; libpq/psycopg2 only understand ``postgresql://``.
+_DIALECT_PREFIXES = ("postgresql+", "postgres+")
+
+
+@dataclass(frozen=True)
+class PeriodInput:
+    """Input raster paths and metadata for a single period."""
+
+    start_date: date
+    end_date: date
+    label: str
+    score_raster: Path
+    no2_raster: Path
+    no2_norm_raster: Path | None = None
+    risk_raster: Path | None = None
+
+
+@dataclass(frozen=True)
+class CellGridResult:
+    """Aligned cell rows ready for bulk insertion into PostGIS."""
+
+    risk_rows: list[tuple[str, float, float, float, str]]
+    no2_rows: list[tuple[str, float, float]]
+
+
+def _libpq_url(url: str) -> str:
+    """Drop a SQLAlchemy driver suffix (``+psycopg2``) so psycopg2 can parse the URL."""
+    parts = urlsplit(url)
+    if not parts.scheme.startswith(_DIALECT_PREFIXES):
+        return url
+    scheme = parts.scheme.split("+", 1)[0]
+    return urlunsplit((scheme, parts.netloc, parts.path, parts.query, parts.fragment))
+
+
+def get_database_url(database_url: str | None = None) -> str:
+    """Resolve the PostgreSQL/PostGIS connection URL from args, env, or .env."""
+    if database_url:
+        return _libpq_url(database_url)
+
+    load_dotenv(REPO_ROOT / ".env")
+
+    env_url = os.getenv("DATABASE_URL")
+    if env_url:
+        return _libpq_url(env_url)
+
+    user = os.getenv("POSTGRES_USER", "skyhaler")
+    password = os.getenv("POSTGRES_PASSWORD", "skyhaler")
+    host = os.getenv("POSTGRES_HOST", "localhost")
+    port = os.getenv("POSTGRES_PORT", "5432")
+    db = os.getenv("POSTGRES_DB", "skyhaler")
+    return f"postgresql://{user}:{password}@{host}:{port}/{db}"
+
+
+def classify_risk(risk_value: float, thresholds: tuple[float, float]) -> str:
+    """Classify a numeric risk value into low, medium, or high."""
+    low_max, med_max = thresholds
+    if risk_value < low_max:
+        return "low"
+    if risk_value < med_max:
+        return "medium"
+    return "high"
+
+
+def normalize_array(
+    arr: Any,
+    valid_mask: Any,
+    percentiles: tuple[float, float] = (5.0, 95.0),
+) -> Any:
+    """Scale valid values to [0, 1] using the configured percentiles."""
+    import numpy as np
+
+    out = np.zeros_like(arr, dtype=np.float64)
+    if not np.any(valid_mask):
+        return out
+    vals = arr[valid_mask]
+    low, high = (float(p) for p in np.percentile(vals, percentiles))
+    if high > low:
+        out[valid_mask] = np.clip((vals - low) / (high - low), 0.0, 1.0)
+    else:
+        out[valid_mask] = 0.0
+    return out
+
+
+def _valid_mask(values: Any, nodata: float | None = None) -> Any:
+    """Mask non-finite values and the project's Drive export fill value (-9999)."""
+    import numpy as np
+
+    mask = np.isfinite(values)
+    if nodata is not None:
+        mask &= values != nodata
+    mask &= np.abs(values - NODATA) > 1e-6
+    return mask
+
+
+def compute_target_grid(
+    src_crs: str | None,
+    src_bounds: tuple[float, float, float, float],
+    src_width: int,
+    src_height: int,
+    metric_crs: str,
+    resolution: float | None,
+) -> tuple[Any, int, int]:
+    """Return the destination transform/width/height in ``metric_crs``.
+
+    With an explicit resolution the grid is snapped to multiples of it (shared
+    ``grid.snap_grid``), so every period lands on the same cell lattice and cells line
+    up across periods. Without a resolution the source extent/resolution is kept.
+    """
+    from rasterio.transform import Affine
+    from rasterio.warp import calculate_default_transform, transform_bounds
+
+    if not src_crs:
+        raise ValueError("Source raster has no CRS; cannot reproject it to the metric CRS.")
+
+    if resolution and resolution > 0:
+        left, bottom, right, top = transform_bounds(
+            src_crs, metric_crs, *src_bounds, densify_pts=21
+        )
+        grid = snap_grid(metric_crs, left, bottom, right, top, resolution)
+        return Affine(*grid.transform), grid.width, grid.height
+
+    dst_transform, dst_width, dst_height = calculate_default_transform(
+        src_crs,
+        metric_crs,
+        src_width,
+        src_height,
+        *src_bounds,
+    )
+    return dst_transform, dst_width, dst_height
+
+
+def _cell_polygon_ewkt(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    transformer: Any,
+) -> str:
+    """Transform a metric cell rectangle to EPSG:4326 EWKT."""
+    xs = [x0, x1, x1, x0, x0]
+    ys = [y0, y0, y1, y1, y0]
+    lons, lats = transformer.transform(xs, ys)
+    coords = ", ".join(f"{lon:.7f} {lat:.7f}" for lon, lat in zip(lons, lats))
+    return f"SRID=4326;POLYGON(({coords}))"
+
+
+def read_and_align_rasters(
+    period: PeriodInput,
+    *,
+    metric_crs: str,
+    storage_crs: str,
+    k: float,
+    thresholds: tuple[float, float],
+    normalise_percentiles: tuple[float, float],
+    target_resolution_m: float | None,
+) -> CellGridResult:
+    """Read score and NO2 rasters, align in metric_crs, and build PostGIS rows."""
+    import numpy as np
+    import rasterio
+    from pyproj import Transformer
+    from rasterio.warp import Resampling, reproject
+
+    with rasterio.open(period.score_raster) as score_src:
+        dst_transform, dst_width, dst_height = compute_target_grid(
+            score_src.crs,
+            score_src.bounds,
+            score_src.width,
+            score_src.height,
+            metric_crs,
+            target_resolution_m,
+        )
+        score_arr = np.full((dst_height, dst_width), np.nan, dtype=np.float64)
+        reproject(
+            source=rasterio.band(score_src, 1),
+            destination=score_arr,
+            src_transform=score_src.transform,
+            src_crs=score_src.crs,
+            src_nodata=score_src.nodata,
+            dst_transform=dst_transform,
+            dst_crs=metric_crs,
+            dst_nodata=np.nan,
+            resampling=Resampling.average,
+        )
+        score_src_nodata = score_src.nodata
+
+    def _reproject_to_grid(path: Path) -> Any:
+        arr = np.full((dst_height, dst_width), np.nan, dtype=np.float64)
+        with rasterio.open(path) as src:
+            if not src.crs:
+                raise ValueError(f"Raster has no CRS: {path}")
+            reproject(
+                source=rasterio.band(src, 1),
+                destination=arr,
+                src_transform=src.transform,
+                src_crs=src.crs,
+                src_nodata=src.nodata,
+                dst_transform=dst_transform,
+                dst_crs=metric_crs,
+                dst_nodata=np.nan,
+                resampling=Resampling.average,
+            )
+        return arr
+
+    score_valid = _valid_mask(score_arr, score_src_nodata)
+    no2_arr = _reproject_to_grid(period.no2_raster)
+    no2_valid = _valid_mask(no2_arr)
+
+    no2_norm_arr = normalize_array(no2_arr, no2_valid, normalise_percentiles)
+    if period.no2_norm_raster is not None:
+        provided_norm = _reproject_to_grid(period.no2_norm_raster)
+        provided_valid = _valid_mask(provided_norm)
+        no2_norm_arr = np.where(
+            provided_valid, np.clip(provided_norm, 0.0, 1.0), no2_norm_arr
+        )
+
+    risk_arr = None
+    if period.risk_raster is not None:
+        risk_arr = _reproject_to_grid(period.risk_raster)
+        risk_valid = _valid_mask(risk_arr)
+    else:
+        risk_valid = np.zeros_like(score_valid)
+
+    if np.any(score_valid):
+        score_min = float(np.min(score_arr[score_valid]))
+        score_max = float(np.max(score_arr[score_valid]))
+        if score_min < -1e-6 or score_max > 1.0 + 1e-6:
+            warnings.warn(
+                f"Score raster {period.score_raster} has values outside [0, 1] "
+                f"({score_min:.3g}..{score_max:.3g}); the risk thresholds assume a 0-1 score.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+    transformer = Transformer.from_crs(metric_crs, storage_crs, always_xy=True)
+
+    risk_rows: list[tuple[str, float, float, float, str]] = []
+    no2_rows: list[tuple[str, float, float]] = []
+
+    for row_idx in range(dst_height):
+        for col_idx in range(dst_width):
+            has_score = bool(score_valid[row_idx, col_idx])
+            has_no2 = bool(no2_valid[row_idx, col_idx])
+            if not has_score and not has_no2:
+                continue
+
+            x0, y1 = dst_transform @ (col_idx, row_idx)
+            x1, y0 = dst_transform @ (col_idx + 1, row_idx + 1)
+            ewkt = _cell_polygon_ewkt(x0, y0, x1, y1, transformer)
+
+            no2_norm_val = float(no2_norm_arr[row_idx, col_idx]) if has_no2 else 0.0
+            if not np.isfinite(no2_norm_val):
+                no2_norm_val = 0.0
+
+            if has_no2:
+                no2_rows.append((ewkt, float(no2_arr[row_idx, col_idx]), no2_norm_val))
+
+            if has_score:
+                score_val = float(score_arr[row_idx, col_idx])
+                if risk_arr is not None and risk_valid[row_idx, col_idx]:
+                    risk_val = float(risk_arr[row_idx, col_idx])
+                else:
+                    risk_val = score_val + k * no2_norm_val
+                risk_rows.append(
+                    (
+                        ewkt,
+                        score_val,
+                        no2_norm_val,
+                        risk_val,
+                        classify_risk(risk_val, thresholds),
+                    )
+                )
+
+    return CellGridResult(risk_rows=risk_rows, no2_rows=no2_rows)
+
+
+def _copy_rows(cur: Any, table: str, columns: list[str], rows: list[tuple[Any, ...]]) -> None:
+    """Bulk-insert rows into PostgreSQL using COPY FROM STDIN."""
+    if not rows:
+        return
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerows(rows)
+    buf.seek(0)
+    cols_sql = ", ".join(columns)
+    cur.copy_expert(f"COPY {table} ({cols_sql}) FROM STDIN WITH (FORMAT csv)", buf)
+
+
+def truncate_tables(conn: Any) -> None:
+    """Truncate loader-managed tables for a clean reload.
+
+    The caller owns the transaction and must commit (or roll back) afterwards.
+    """
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE TABLE risk_cells, no2_cells, periods RESTART IDENTITY CASCADE;")
+
+
+def load_period_to_db(
+    conn: Any,
+    period: PeriodInput,
+    cells: CellGridResult,
+    model_version: str = "v1",
+    k: float = 0.5,
+    params: dict[str, Any] | None = None,
+    metrics: dict[str, Any] | None = None,
+    replace: bool = True,
+) -> tuple[int, int, int]:
+    """Upsert period/model_run and bulk-insert risk_cells and no2_cells.
+
+    The caller owns the transaction and must commit afterwards. Returns
+    (period_id, inserted_risk_count, inserted_no2_count).
+    """
+    params_json = json.dumps(params or {})
+    metrics_json = json.dumps(metrics or {})
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO model_runs (version, params, k, metrics)
+            VALUES (%s, %s::jsonb, %s, %s::jsonb)
+            ON CONFLICT (version) DO UPDATE
+            SET params = EXCLUDED.params,
+                k = EXCLUDED.k,
+                metrics = EXCLUDED.metrics;
+            """,
+            (model_version, params_json, k, metrics_json),
+        )
+
+        cur.execute(
+            """
+            SELECT id FROM periods
+            WHERE start_date = %s AND end_date = %s AND label = %s
+            ORDER BY id ASC
+            LIMIT 1;
+            """,
+            (period.start_date, period.end_date, period.label),
+        )
+        existing = cur.fetchone()
+        if existing is not None:
+            period_id = int(existing[0])
+            if replace:
+                cur.execute("DELETE FROM risk_cells WHERE period_id = %s;", (period_id,))
+                cur.execute("DELETE FROM no2_cells WHERE period_id = %s;", (period_id,))
+        else:
+            cur.execute(
+                """
+                INSERT INTO periods (start_date, end_date, label)
+                VALUES (%s, %s, %s)
+                RETURNING id;
+                """,
+                (period.start_date, period.end_date, period.label),
+            )
+            period_id = int(cur.fetchone()[0])
+
+        risk_copy_rows = [
+            (geom, period_id, score, no2_norm, risk_val, risk_lvl, model_version)
+            for geom, score, no2_norm, risk_val, risk_lvl in cells.risk_rows
+        ]
+        _copy_rows(
+            cur,
+            "risk_cells",
+            [
+                "geom",
+                "period_id",
+                "ambrosia_score",
+                "no2_normalized",
+                "risk_value",
+                "risk_level",
+                "model_version",
+            ],
+            risk_copy_rows,
+        )
+
+        no2_copy_rows = [
+            (geom, period_id, no2_mol, no2_norm) for geom, no2_mol, no2_norm in cells.no2_rows
+        ]
+        _copy_rows(
+            cur,
+            "no2_cells",
+            ["geom", "period_id", "no2_mol_m2", "no2_normalized"],
+            no2_copy_rows,
+        )
+
+    return period_id, len(cells.risk_rows), len(cells.no2_rows)
+
+
+def discover_periods_from_manifest(manifest_path: Path) -> list[PeriodInput]:
+    """Load period definitions from a YAML or JSON manifest file."""
+    raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    items = raw["periods"] if isinstance(raw, dict) and "periods" in raw else raw
+    if not isinstance(items, list):
+        raise ValueError("Manifest must be a list of periods or a mapping with a 'periods' key.")
+
+    base_dir = manifest_path.parent
+    periods: list[PeriodInput] = []
+    for item in items:
+        score_p = Path(item["score_raster"])
+        no2_p = Path(item["no2_raster"])
+        no2_norm_p = Path(item["no2_norm_raster"]) if item.get("no2_norm_raster") else None
+        risk_p = Path(item["risk_raster"]) if item.get("risk_raster") else None
+        periods.append(
+            PeriodInput(
+                start_date=date.fromisoformat(str(item["start_date"])),
+                end_date=date.fromisoformat(str(item["end_date"])),
+                label=str(item["label"]),
+                score_raster=score_p if score_p.is_absolute() else base_dir / score_p,
+                no2_raster=no2_p if no2_p.is_absolute() else base_dir / no2_p,
+                no2_norm_raster=(
+                    None
+                    if no2_norm_p is None
+                    else (no2_norm_p if no2_norm_p.is_absolute() else base_dir / no2_norm_p)
+                ),
+                risk_raster=(
+                    None
+                    if risk_p is None
+                    else (risk_p if risk_p.is_absolute() else base_dir / risk_p)
+                ),
+            )
+        )
+    return periods
+
+
+def _period_dates(
+    label: str, config_periods: dict[str, tuple[date, date]]
+) -> tuple[date, date] | None:
+    """Dates for a directory label, or None when the label is not a period name."""
+    if label in config_periods:
+        return config_periods[label]
+    try:
+        start_text, end_text = label.split("_", 1)
+        return date.fromisoformat(start_text), date.fromisoformat(end_text)
+    except ValueError:
+        return None
+
+
+def discover_periods_from_dir(data_dir: Path, config: Config) -> list[PeriodInput]:
+    """Discover period rasters from subdirectories in data_dir.
+
+    Expected layout:
+      <data_dir>/<label>/score.tif
+      <data_dir>/<label>/no2.tif
+    Where <label> is either 'YYYY-MM-DD_YYYY-MM-DD' or matched against config.periods().
+    A directory that looks like a period but is missing a raster raises instead of being
+    silently skipped, so a partial export cannot masquerade as a successful load.
+    """
+    config_periods = {
+        f"{start.isoformat()}_{end.isoformat()}": (start, end)
+        for start, end in config.periods()
+    }
+    discovered: list[PeriodInput] = []
+    for sub in sorted(data_dir.iterdir()):
+        if not sub.is_dir():
+            continue
+
+        label = sub.name
+        dates = _period_dates(label, config_periods)
+        score_path = sub / "score.tif"
+        no2_path = sub / "no2.tif"
+        missing = [path.name for path in (score_path, no2_path) if not path.exists()]
+
+        if dates is None:
+            if missing == ["score.tif", "no2.tif"]:
+                continue  # not a period directory at all (e.g. quicklooks)
+            raise ValueError(
+                f"Cannot infer start/end dates for directory '{label}'. "
+                "Name it 'YYYY-MM-DD_YYYY-MM-DD' or use --manifest."
+            )
+        if missing:
+            raise ValueError(
+                f"Period directory '{label}' is incomplete: missing {', '.join(missing)}."
+            )
+
+        start_d, end_d = dates
+        no2_norm = sub / "no2_normalized.tif"
+        risk_path = sub / "risk.tif"
+        discovered.append(
+            PeriodInput(
+                start_date=start_d,
+                end_date=end_d,
+                label=label,
+                score_raster=score_path,
+                no2_raster=no2_path,
+                no2_norm_raster=no2_norm if no2_norm.exists() else None,
+                risk_raster=risk_path if risk_path.exists() else None,
+            )
+        )
+    return discovered
+
+
+def run_loader(
+    periods: list[PeriodInput],
+    config: Config | None = None,
+    target_resolution_m: float | None = None,
+    model_version: str = "v1",
+    truncate: bool = False,
+    database_url: str | None = None,
+) -> list[tuple[int, int, int]]:
+    """Load all given periods into PostGIS in a single transaction.
+
+    Either every period is loaded, or the database is left untouched (including the
+    optional truncate).
+    """
+    import psycopg2
+
+    cfg = config or load_config()
+    db_url = get_database_url(database_url)
+
+    if target_resolution_m is None:
+        target_resolution_m = cfg.risk.resolution_m
+    resolution = target_resolution_m if target_resolution_m > 0 else None
+
+    params = {
+        "resolution_m": resolution,
+        "crs": cfg.crs.metric,
+        "storage_crs": cfg.crs.storage,
+        "thresholds": list(cfg.risk.thresholds),
+        "normalise_percentiles": list(cfg.sentinel5p.normalise_percentiles),
+    }
+
+    results: list[tuple[int, int, int]] = []
+    with closing(psycopg2.connect(db_url)) as conn:
+        try:
+            if truncate:
+                truncate_tables(conn)
+
+            for period in periods:
+                cells = read_and_align_rasters(
+                    period,
+                    metric_crs=cfg.crs.metric,
+                    storage_crs=cfg.crs.storage,
+                    k=cfg.risk.k,
+                    thresholds=cfg.risk.thresholds,
+                    normalise_percentiles=cfg.sentinel5p.normalise_percentiles,
+                    target_resolution_m=resolution,
+                )
+                res = load_period_to_db(
+                    conn=conn,
+                    period=period,
+                    cells=cells,
+                    model_version=model_version,
+                    k=cfg.risk.k,
+                    params=params,
+                    metrics={},
+                    replace=True,
+                )
+                results.append(res)
+
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return results

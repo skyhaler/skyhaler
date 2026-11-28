@@ -1,1 +1,65 @@
 # skyhaler
+
+## Loading results into PostGIS
+
+Install the processing loader dependencies:
+
+```bash
+pip install -e "./processing[loader]"
+```
+
+Start PostGIS (`docker compose up -d db`) and apply the schema once (`cd backend && alembic upgrade head`).
+Then reload every period in a single command:
+
+```bash
+python processing/scripts/load_results.py --data-dir data/results --truncate
+```
+
+Or using a YAML/JSON manifest:
+
+```bash
+python processing/scripts/load_results.py --manifest data/results/manifest.yaml --truncate
+```
+
+The whole run (truncate + all periods) is one transaction: if any raster fails, the database is
+left untouched. Re-running without `--truncate` replaces the matching period's cells instead of
+duplicating them.
+
+### Expected `--data-dir` layout
+
+```text
+data/results/
+  2025-07-01_2025-07-10/
+    score.tif            # Ambrosia score raster (0..1)
+    no2.tif              # TROPOMI NO2 (mol/m2)
+    no2_normalized.tif   # Optional: pre-normalized NO2 (0..1)
+    risk.tif             # Optional: pre-computed risk raster
+```
+
+### Key flags
+
+- `--resolution`: target cell size in metres in `EPSG:32635` (default: `risk.resolution_m` from
+  `processing/config.yaml`; pass `0` for native resolution). Cells are snapped to a shared grid, so
+  periods line up cell for cell.
+- `--truncate` / `--reset`: truncate `risk_cells`, `no2_cells`, and `periods` before loading.
+- `--model-version`: model version stored in `model_runs` and `risk_cells` (default: `v1`). Reusing a
+  version with different parameters updates that `model_runs` row.
+- `--database-url`: override `DATABASE_URL` (defaults to `.env` / `POSTGRES_*`). Both
+  `postgresql://` and SQLAlchemy's `postgresql+psycopg2://` are accepted.
+
+NO2 is scaled to 0..1 with `sentinel5p.normalise_percentiles` from `config.yaml`
+(`[5, 95]`), falling back to the computed scaling where an optional `no2_normalized.tif` has gaps.
+The Drive export fill value `-9999` is masked for every input raster.
+
+### Verification
+
+The loader is covered by unit tests and by an end-to-end test that migrates an empty PostGIS
+database and reloads results:
+
+```bash
+cd processing
+pytest -v
+# with a PostGIS database available:
+SKYHALER_TEST_DATABASE_URL=postgresql://skyhaler:skyhaler@localhost:5432/skyhaler \
+  pytest tests/test_loader_postgres.py -v
+```
