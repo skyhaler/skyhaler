@@ -195,7 +195,11 @@ def test_load_period_to_db_and_truncate():
     assert not any("model_runs" in str(call.args[0]) for call in cur.execute.call_args_list)
 
     # Verify periods INSERT (not the TRUNCATE)
-    period_inserts = [str(c.args[0]) for c in cur.execute.call_args_list if "INSERT INTO periods" in str(c.args[0])]
+    period_inserts = [
+        str(c.args[0])
+        for c in cur.execute.call_args_list
+        if "INSERT INTO periods" in str(c.args[0])
+    ]
     assert len(period_inserts) == 1
 
 
