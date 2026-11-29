@@ -326,27 +326,16 @@ def load_period_to_db(
     metrics: dict[str, Any] | None = None,
     replace: bool = True,
 ) -> tuple[int, int, int]:
-    """Upsert period/model_run and bulk-insert risk_cells and no2_cells.
+    """Upsert period and bulk-insert risk_cells and no2_cells.
 
     The caller owns the transaction and must commit afterwards. Returns
     (period_id, inserted_risk_count, inserted_no2_count).
+
+    Note: model_runs is upserted by the caller (run_loader) before the loop,
+    so this function only handles periods, risk_cells, and no2_cells.
     """
-    params_json = json.dumps(params or {})
-    metrics_json = json.dumps(metrics or {})
 
     with conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO model_runs (version, params, k, metrics)
-            VALUES (%s, %s::jsonb, %s, %s::jsonb)
-            ON CONFLICT (version) DO UPDATE
-            SET params = EXCLUDED.params,
-                k = EXCLUDED.k,
-                metrics = EXCLUDED.metrics;
-            """,
-            (model_version, params_json, k, metrics_json),
-        )
-
         cur.execute(
             """
             SELECT id FROM periods
@@ -543,6 +532,22 @@ def run_loader(
             if truncate:
                 truncate_tables(conn)
 
+            # Upsert model_runs once: set params/k, preserve existing metrics if any.
+            params_json = json.dumps(params)
+            metrics_json = json.dumps({})
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO model_runs (version, params, k, metrics)
+                    VALUES (%s, %s::jsonb, %s, %s::jsonb)
+                    ON CONFLICT (version) DO UPDATE
+                    SET params = EXCLUDED.params,
+                        k = EXCLUDED.k
+                        -- metrics intentionally not updated: preserve provenance
+                    """,
+                    (model_version, params_json, cfg.risk.k, metrics_json),
+                )
+
             for period in periods:
                 cells = read_and_align_rasters(
                     period,
@@ -560,7 +565,7 @@ def run_loader(
                     model_version=model_version,
                     k=cfg.risk.k,
                     params=params,
-                    metrics={},
+                    metrics={},  # unused; kept for signature compatibility
                     replace=True,
                 )
                 results.append(res)
