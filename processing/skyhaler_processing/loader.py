@@ -333,12 +333,17 @@ def read_and_align_rasters(
 
 
 def _copy_rows(cur: Any, table: str, columns: list[str], rows: list[tuple[Any, ...]]) -> None:
-    """Bulk-insert rows into PostgreSQL using COPY FROM STDIN."""
+    """Bulk-insert rows into PostgreSQL using COPY FROM STDIN.
+
+    Converts Python ``None`` to PostgreSQL ``\\N`` (the default NULL marker for COPY).
+    """
     if not rows:
         return
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
-    writer.writerows(rows)
+    # Replace None with \\N so PostgreSQL COPY treats it as NULL, not 0.0/empty string.
+    for row in rows:
+        writer.writerow("\\N" if v is None else v for v in row)
     buf.seek(0)
     cols_sql = ", ".join(columns)
     cur.copy_expert(f"COPY {table} ({cols_sql}) FROM STDIN WITH (FORMAT csv)", buf)
