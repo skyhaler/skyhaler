@@ -44,5 +44,9 @@ export:
   quicklook_dir: ../data/quicklook # Local visual-check output (data/ is git-ignored)
 
 risk:
-  k: 0.5 # Weight of the NO2 term when combining with the pollen-source score
+  k: 0.5 # Multiplier strength in risk = score * (1 + k * no2_norm); risk lies in [0, 1 + k]
   thresholds: [0.33, 0.66] # Class breaks: < 0.33 low, 0.33-0.66 medium, >= 0.66 high
+  # Formula the breaks above were calibrated on. Keep "additive" until they are
+  # recalibrated with scripts/suggest_thresholds.py; the loader warns while they differ.
+  thresholds_calibrated_for: additive
+  resolution_m: 100 # Cell size used by the DB loader when aggregating rasters; 0 = native

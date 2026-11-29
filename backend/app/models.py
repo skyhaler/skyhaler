@@ -47,7 +47,7 @@ class RiskCell(Base):
         Integer, ForeignKey("periods.id"), index=True, nullable=False
     )
     ambrosia_score: Mapped[float] = mapped_column(Float, nullable=False)
-    no2_normalized: Mapped[float] = mapped_column(Float, nullable=False)
+    no2_normalized: Mapped[float | None] = mapped_column(Float, nullable=True)
     risk_value: Mapped[float] = mapped_column(Float, nullable=False)
     risk_level: Mapped[str] = mapped_column(String, nullable=False)
     model_version: Mapped[str] = mapped_column(

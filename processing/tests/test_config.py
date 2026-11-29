@@ -40,6 +40,7 @@ def test_real_config_loads() -> None:
     assert config.crs.storage == "EPSG:4326"
     assert config.crs.metric == "EPSG:32635"
     assert config.risk.thresholds == (0.33, 0.66)
+    assert config.risk.thresholds_calibrated_for == "additive"
     assert config.sentinel1.polarisations == ["VV", "VH"]
 
 
@@ -139,13 +140,22 @@ def test_unsorted_thresholds_fail(
         _load_modified(tmp_path, base_raw)
 
 
-@pytest.mark.parametrize("thresholds", [[0.0, 0.5], [0.5, 1.0]])
-def test_thresholds_outside_unit_interval_fail(
+@pytest.mark.parametrize("thresholds", [[0.0, 0.5], [0.5, 1.5]])
+def test_thresholds_outside_risk_range_fail(
     tmp_path: Path, base_raw: dict[str, Any], thresholds: list[float]
 ) -> None:
     base_raw["risk"]["thresholds"] = thresholds
-    with pytest.raises(ValidationError, match=r"inside \(0, 1\)"):
+    with pytest.raises(ValidationError, match=r"inside \(0, 1\.5\)"):
         _load_modified(tmp_path, base_raw)
+
+
+def test_thresholds_above_one_allowed_within_risk_range(
+    tmp_path: Path, base_raw: dict[str, Any]
+) -> None:
+    # risk = score * (1 + k * no2_norm) is in [0, 1 + k], so breaks may exceed 1.
+    base_raw["risk"]["thresholds"] = [0.5, 1.2]
+    config = _load_modified(tmp_path, base_raw)
+    assert config.risk.thresholds == (0.5, 1.2)
 
 
 def test_qa_min_out_of_range_fails(tmp_path: Path, base_raw: dict[str, Any]) -> None:
