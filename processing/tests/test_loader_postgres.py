@@ -66,6 +66,7 @@ def _rows(sql: str, params: tuple[object, ...] = ()) -> list[tuple[object, ...]]
             return cur.fetchall()
 
 
+@pytest.mark.filterwarnings("ignore:risk thresholds")
 def test_one_command_reloads_all_results_into_an_empty_db(tmp_path: Path):
     assert DATABASE_URL is not None
     cfg = load_config()
@@ -117,6 +118,7 @@ def test_one_command_reloads_all_results_into_an_empty_db(tmp_path: Path):
     assert _rows("SELECT k FROM model_runs WHERE version = 'v2'") == [(cfg.risk.k,)]
 
 
+@pytest.mark.filterwarnings("ignore:risk thresholds")
 def test_cells_without_no2_store_null(tmp_path: Path):
     np = pytest.importorskip("numpy")
     from rasterio.transform import from_origin
@@ -146,6 +148,11 @@ def test_cells_without_no2_store_null(tmp_path: Path):
         "SELECT ambrosia_score, no2_normalized, risk_value FROM risk_cells ORDER BY ambrosia_score"
     )
     # The cell without NO2 keeps risk = score and stores NULL, not 0.0.
-    assert rows[0][1] is None
-    assert rows[0][2] == pytest.approx(0.5)
-    assert rows[1][1] == pytest.approx(0.0)
+    # Only one valid NO2 value -> percentile normalization maps it to 0.0.
+    # rows[0] = score 0.5 (has NO2): no2_normalized = 0.0, risk = 0.5 * (1 + 0.5*0) = 0.5
+    # rows[1] = score 0.6 (missing NO2): no2_normalized = NULL, risk = 0.6
+    with_no2, without_no2 = rows
+    assert with_no2[1] == pytest.approx(0.0)  # single valid value -> 0
+    assert with_no2[2] == pytest.approx(0.5)  # 0.5 * (1 + 0.5 * 0)
+    assert without_no2[1] is None  # missing NO2 stays NULL
+    assert without_no2[2] == pytest.approx(0.6)  # risk = score, no amplification
