@@ -139,8 +139,15 @@ thumbnails private.
 
 `scripts/load_results.py` reads the score/NO2 rasters, reprojects them onto the shared, snapped
 metric grid, and loads `periods`, `model_runs`, `risk_cells` and `no2_cells`. NO2 is scaled with
-`sentinel5p.normalise_percentiles`; the Drive fill value `-9999` is masked. The whole load runs in a
-single transaction, so `--truncate` is safe to repeat.
+`sentinel5p.normalise_percentiles`; the Drive fill value `-9999` is masked. Risk is computed as
+`score * (1 + k * no2_norm)` (range `[0, 1 + k]`), so NO2 amplifies pollen risk instead of creating
+it: a cell with no ambrosia has no risk. Cells without valid NO2 store `no2_normalized = NULL` and
+keep `risk = score`. A pre-computed `risk.tif` is ignored (it used the old formula) with a warning.
+The whole load runs in a single transaction, so `--truncate` is safe to repeat.
+
+`scripts/suggest_thresholds.py` reads `risk_cells` and prints the p50/p75/p90/p95 of `risk_value`
+over cells with `ambrosia_score > 0` across all periods, then proposes the low/medium and
+medium/high breaks; set `risk.thresholds` from it and update `risk.thresholds_calibrated_for`.
 
 ```bash
 pip install -e ".[loader]"

@@ -164,20 +164,30 @@ class ExportConfig(_Section):
 class RiskConfig(_Section):
     k: float = Field(ge=0.0)
     thresholds: tuple[float, float] = Field(description="low/medium and medium/high class breaks")
+    thresholds_calibrated_for: Literal["additive", "multiplicative_amplifier"] = Field(
+        default="additive",
+        description=(
+            "risk formula the class breaks were calibrated on; the loader warns when it "
+            "differs from the formula currently used"
+        ),
+    )
     resolution_m: float = Field(
         ge=0.0,
         default=100.0,
         description="cell size in metres used by the PostGIS loader; 0 keeps the native resolution",
     )
 
-    @field_validator("thresholds")
-    @classmethod
-    def _check_thresholds(cls, value: tuple[float, float]) -> tuple[float, float]:
-        if any(not (0.0 < t < 1.0) for t in value):
-            raise ValueError(f"thresholds must lie strictly inside (0, 1), got {value}")
-        if any(a >= b for a, b in zip(value, value[1:])):
-            raise ValueError(f"thresholds must be strictly increasing, got {value}")
-        return value
+    @model_validator(mode="after")
+    def _check_thresholds(self) -> RiskConfig:
+        # risk = score * (1 + k * no2_norm) lies in [0, 1 + k], so breaks may exceed 1.
+        upper = 1.0 + self.k
+        if any(not (0.0 < t < upper) for t in self.thresholds):
+            raise ValueError(
+                f"thresholds must lie strictly inside (0, {upper:g}), got {self.thresholds}"
+            )
+        if any(a >= b for a, b in zip(self.thresholds, self.thresholds[1:])):
+            raise ValueError(f"thresholds must be strictly increasing, got {self.thresholds}")
+        return self
 
 
 class GeeCredentials(_Section):

@@ -33,7 +33,7 @@ data/results/
     score.tif            # Ambrosia score raster (0..1)
     no2.tif              # TROPOMI NO2 (mol/m2)
     no2_normalized.tif   # Optional: pre-normalized NO2 (0..1)
-    risk.tif             # Optional: pre-computed risk raster
+    risk.tif             # Optional, ignored: pre-computed with the old formula
 ```
 
 ### Key flags
@@ -42,14 +42,21 @@ data/results/
   `processing/config.yaml`; pass `0` for native resolution). Cells are snapped to a shared grid, so
   periods line up cell for cell.
 - `--truncate` / `--reset`: truncate `risk_cells`, `no2_cells`, and `periods` before loading.
-- `--model-version`: model version stored in `model_runs` and `risk_cells` (default: `v1`). Reusing a
-  version with different parameters updates that `model_runs` row.
+- `--model-version`: model version stored in `model_runs` and `risk_cells` (default: `v2`). Reusing a
+  version that was computed with a different `risk_formula` raises instead of overwriting it.
 - `--database-url`: override `DATABASE_URL` (defaults to `.env` / `POSTGRES_*`). Both
   `postgresql://` and SQLAlchemy's `postgresql+psycopg2://` are accepted.
 
 NO2 is scaled to 0..1 with `sentinel5p.normalise_percentiles` from `config.yaml`
 (`[5, 95]`), falling back to the computed scaling where an optional `no2_normalized.tif` has gaps.
 The Drive export fill value `-9999` is masked for every input raster.
+
+Risk is `score * (1 + k * no2_norm)` with `k = risk.k`, so it lies in `[0, 1 + k]`; NO2 only
+amplifies an existing pollen score and a cell with no ambrosia has no risk. Cells without valid
+NO2 keep `risk = score` and store `no2_normalized = NULL`. A pre-computed `risk.tif` is ignored
+(it used the old formula) and only triggers a warning. The class breaks in `config.yaml` were
+calibrated for the old additive formula; `scripts/suggest_thresholds.py` proposes new ones from
+the p50/p75/p90/p95 of `risk_value` for cells with `ambrosia_score > 0`.
 
 ### Verification
 

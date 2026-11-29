@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import warnings
 from contextlib import closing
@@ -25,6 +26,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # SQLAlchemy uses ``postgresql+psycopg2://``; libpq/psycopg2 only understand ``postgresql://``.
 _DIALECT_PREFIXES = ("postgresql+", "postgres+")
 
+# Identifies how risk_value was computed. Stored in model_runs.params so a version
+# cannot silently mix cells produced with different formulas.
+RISK_FORMULA = "multiplicative_amplifier"
+
 
 @dataclass(frozen=True)
 class PeriodInput:
@@ -36,14 +41,17 @@ class PeriodInput:
     score_raster: Path
     no2_raster: Path
     no2_norm_raster: Path | None = None
-    risk_raster: Path | None = None
 
 
 @dataclass(frozen=True)
 class CellGridResult:
-    """Aligned cell rows ready for bulk insertion into PostGIS."""
+    """Aligned cell rows ready for bulk insertion into PostGIS.
 
-    risk_rows: list[tuple[str, float, float, float, str]]
+    ``risk_rows`` entries are ``(ewkt, ambrosia_score, no2_normalized, risk_value,
+    risk_level)``. ``no2_normalized`` is ``None`` when the cell has no valid NO2.
+    """
+
+    risk_rows: list[tuple[str, float, float | None, float, str]]
     no2_rows: list[tuple[str, float, float]]
 
 
@@ -76,13 +84,41 @@ def get_database_url(database_url: str | None = None) -> str:
 
 
 def classify_risk(risk_value: float, thresholds: tuple[float, float]) -> str:
-    """Classify a numeric risk value into low, medium, or high."""
+    """Classify a numeric risk value into low, medium, or high.
+
+    The breaks in ``config.yaml`` (0.33 / 0.66) were calibrated on the old additive
+    formula (``score + k * no2_norm``). The current multiplicative-amplifier formula
+    (``score * (1 + k * no2_norm)``) has range ``[0, 1 + k]``, so these breaks are only
+    a placeholder: ``run_loader`` warns about it and they should be recalibrated with
+    ``scripts/suggest_thresholds.py``.
+    """
     low_max, med_max = thresholds
     if risk_value < low_max:
         return "low"
     if risk_value < med_max:
         return "medium"
     return "high"
+
+
+def compute_risk(score: float, no2_norm: float | None, k: float) -> float:
+    """Combine the ambrosia score and normalized NO2 into a risk value.
+
+    The formula makes NO2 a multiplier of pollen risk instead of a risk source of its
+    own::
+
+        risk = score * (1 + k * no2_norm)
+
+    so ``score = 0`` yields ``0``, ``no2_norm = 0`` yields ``score`` and
+    ``no2_norm = 1`` yields ``score * (1 + k)``. The result therefore lies in
+    ``[0, 1 + k]`` and is intentionally **not** clamped to 1.
+
+    A missing or non-finite NO2 value is treated as ``0`` (no amplification), so the
+    risk stays equal to the score. ``k`` must be ``>= 0``.
+    """
+    if k < 0.0:
+        raise ValueError(f"k must be >= 0, got {k}")
+    no2 = 0.0 if no2_norm is None or not math.isfinite(no2_norm) else float(no2_norm)
+    return float(score) * (1.0 + k * no2)
 
 
 def normalize_array(
@@ -194,12 +230,13 @@ def read_and_align_rasters(
             target_resolution_m,
         )
         score_arr = np.full((dst_height, dst_width), np.nan, dtype=np.float64)
+        score_src_nodata = score_src.nodata if score_src.nodata is not None else NODATA
         reproject(
             source=rasterio.band(score_src, 1),
             destination=score_arr,
             src_transform=score_src.transform,
             src_crs=score_src.crs,
-            src_nodata=score_src.nodata,
+            src_nodata=score_src_nodata,
             dst_transform=dst_transform,
             dst_crs=metric_crs,
             dst_nodata=np.nan,
@@ -212,12 +249,13 @@ def read_and_align_rasters(
         with rasterio.open(path) as src:
             if not src.crs:
                 raise ValueError(f"Raster has no CRS: {path}")
+            src_nodata = src.nodata if src.nodata is not None else NODATA
             reproject(
                 source=rasterio.band(src, 1),
                 destination=arr,
                 src_transform=src.transform,
                 src_crs=src.crs,
-                src_nodata=src.nodata,
+                src_nodata=src_nodata,
                 dst_transform=dst_transform,
                 dst_crs=metric_crs,
                 dst_nodata=np.nan,
@@ -235,13 +273,6 @@ def read_and_align_rasters(
         provided_valid = _valid_mask(provided_norm)
         no2_norm_arr = np.where(provided_valid, np.clip(provided_norm, 0.0, 1.0), no2_norm_arr)
 
-    risk_arr = None
-    if period.risk_raster is not None:
-        risk_arr = _reproject_to_grid(period.risk_raster)
-        risk_valid = _valid_mask(risk_arr)
-    else:
-        risk_valid = np.zeros_like(score_valid)
-
     if np.any(score_valid):
         score_min = float(np.min(score_arr[score_valid]))
         score_max = float(np.max(score_arr[score_valid]))
@@ -255,7 +286,7 @@ def read_and_align_rasters(
 
     transformer = Transformer.from_crs(metric_crs, storage_crs, always_xy=True)
 
-    risk_rows: list[tuple[str, float, float, float, str]] = []
+    risk_rows: list[tuple[str, float, float | None, float, str]] = []
     no2_rows: list[tuple[str, float, float]] = []
 
     for row_idx in range(dst_height):
@@ -269,19 +300,25 @@ def read_and_align_rasters(
             x1, y0 = dst_transform @ (col_idx + 1, row_idx + 1)
             ewkt = _cell_polygon_ewkt(x0, y0, x1, y1, transformer)
 
-            no2_norm_val = float(no2_norm_arr[row_idx, col_idx]) if has_no2 else 0.0
-            if not np.isfinite(no2_norm_val):
-                no2_norm_val = 0.0
+            # Cells without valid NO2 carry no normalized value (NULL in the DB); a
+            # missing observation is not the same as clean air.
+            no2_norm_val: float | None = None
+            if has_no2:
+                candidate = float(no2_norm_arr[row_idx, col_idx])
+                no2_norm_val = candidate if np.isfinite(candidate) else None
 
             if has_no2:
-                no2_rows.append((ewkt, float(no2_arr[row_idx, col_idx]), no2_norm_val))
+                no2_rows.append(
+                    (
+                        ewkt,
+                        float(no2_arr[row_idx, col_idx]),
+                        0.0 if no2_norm_val is None else no2_norm_val,
+                    )
+                )
 
             if has_score:
                 score_val = float(score_arr[row_idx, col_idx])
-                if risk_arr is not None and risk_valid[row_idx, col_idx]:
-                    risk_val = float(risk_arr[row_idx, col_idx])
-                else:
-                    risk_val = score_val + k * no2_norm_val
+                risk_val = compute_risk(score_val, no2_norm_val, k)
                 risk_rows.append(
                     (
                         ewkt,
@@ -320,7 +357,7 @@ def load_period_to_db(
     conn: Any,
     period: PeriodInput,
     cells: CellGridResult,
-    model_version: str = "v1",
+    model_version: str = "v2",
     k: float = 0.5,
     params: dict[str, Any] | None = None,
     metrics: dict[str, Any] | None = None,
@@ -407,7 +444,13 @@ def discover_periods_from_manifest(manifest_path: Path) -> list[PeriodInput]:
         score_p = Path(item["score_raster"])
         no2_p = Path(item["no2_raster"])
         no2_norm_p = Path(item["no2_norm_raster"]) if item.get("no2_norm_raster") else None
-        risk_p = Path(item["risk_raster"]) if item.get("risk_raster") else None
+        if item.get("risk_raster"):
+            warnings.warn(
+                f"Ignoring risk_raster '{item['risk_raster']}' from {manifest_path}: it was "
+                "produced with the old formula and risk is recomputed from score and NO2.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         periods.append(
             PeriodInput(
                 start_date=date.fromisoformat(str(item["start_date"])),
@@ -419,11 +462,6 @@ def discover_periods_from_manifest(manifest_path: Path) -> list[PeriodInput]:
                     None
                     if no2_norm_p is None
                     else (no2_norm_p if no2_norm_p.is_absolute() else base_dir / no2_norm_p)
-                ),
-                risk_raster=(
-                    None
-                    if risk_p is None
-                    else (risk_p if risk_p.is_absolute() else base_dir / risk_p)
                 ),
             )
         )
@@ -482,6 +520,13 @@ def discover_periods_from_dir(data_dir: Path, config: Config) -> list[PeriodInpu
         start_d, end_d = dates
         no2_norm = sub / "no2_normalized.tif"
         risk_path = sub / "risk.tif"
+        if risk_path.exists():
+            warnings.warn(
+                f"Ignoring {risk_path}: pre-computed risk rasters use the old additive "
+                "formula and are not comparable; risk is recomputed from score and NO2.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         discovered.append(
             PeriodInput(
                 start_date=start_d,
@@ -490,7 +535,6 @@ def discover_periods_from_dir(data_dir: Path, config: Config) -> list[PeriodInpu
                 score_raster=score_path,
                 no2_raster=no2_path,
                 no2_norm_raster=no2_norm if no2_norm.exists() else None,
-                risk_raster=risk_path if risk_path.exists() else None,
             )
         )
     return discovered
@@ -500,7 +544,7 @@ def run_loader(
     periods: list[PeriodInput],
     config: Config | None = None,
     target_resolution_m: float | None = None,
-    model_version: str = "v1",
+    model_version: str = "v2",
     truncate: bool = False,
     database_url: str | None = None,
 ) -> list[tuple[int, int, int]]:
@@ -518,7 +562,21 @@ def run_loader(
         target_resolution_m = cfg.risk.resolution_m
     resolution = target_resolution_m if target_resolution_m > 0 else None
 
+    if cfg.risk.thresholds_calibrated_for != RISK_FORMULA:
+        warnings.warn(
+            "risk thresholds "
+            f"{list(cfg.risk.thresholds)} were calibrated for the "
+            f"'{cfg.risk.thresholds_calibrated_for}' formula, but risk_formula is "
+            f"'{RISK_FORMULA}' (risk in [0, 1 + k]); classes may be skewed. "
+            "Recalibrate with scripts/suggest_thresholds.py and set "
+            "risk.thresholds_calibrated_for.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
     params = {
+        "risk_formula": RISK_FORMULA,
+        "k": cfg.risk.k,
         "resolution_m": resolution,
         "crs": cfg.crs.metric,
         "storage_crs": cfg.crs.storage,
@@ -536,6 +594,22 @@ def run_loader(
             params_json = json.dumps(params)
             metrics_json = json.dumps({})
             with conn.cursor() as cur:
+                # Never mix cells computed with different formulas in one version.
+                cur.execute("SELECT params FROM model_runs WHERE version = %s;", (model_version,))
+                existing = cur.fetchone()
+                existing_formula = None
+                if existing is not None:
+                    existing_params = existing[0] or {}
+                    if isinstance(existing_params, str):
+                        existing_params = json.loads(existing_params)
+                    existing_formula = existing_params.get("risk_formula")
+                    if existing_formula != RISK_FORMULA:
+                        raise ValueError(
+                            f"model_runs version '{model_version}' was computed with "
+                            f"risk_formula={existing_formula!r}, not {RISK_FORMULA!r}. "
+                            "Use a new --model-version instead of overwriting it."
+                        )
+
                 cur.execute(
                     """
                     INSERT INTO model_runs (version, params, k, metrics)

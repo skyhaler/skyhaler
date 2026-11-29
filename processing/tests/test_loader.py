@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 import yaml
 
 from skyhaler_processing.config import load_config
 from skyhaler_processing.loader import (
+    RISK_FORMULA,
     CellGridResult,
     PeriodInput,
     classify_risk,
+    compute_risk,
     compute_target_grid,
     discover_periods_from_dir,
     discover_periods_from_manifest,
@@ -34,6 +38,47 @@ def test_classify_risk():
     assert classify_risk(0.5, (0.33, 0.66)) == "medium"
     assert classify_risk(0.66, (0.33, 0.66)) == "high"
     assert classify_risk(0.95, (0.33, 0.66)) == "high"
+
+
+@pytest.mark.parametrize(
+    ("score", "no2_norm", "expected"),
+    [
+        (0.0, 1.0, 0.0),
+        (0.7, 0.0, 0.70),
+        (0.7, 1.0, 1.05),
+        (0.4, 0.6, 0.52),
+        (0.2, 0.5, 0.25),
+        (1.0, 1.0, 1.5),
+        (0.7, None, 0.70),
+    ],
+)
+def test_compute_risk_is_multiplicative_amplifier(
+    score: float, no2_norm: float | None, expected: float
+) -> None:
+    assert compute_risk(score, no2_norm, 0.5) == pytest.approx(expected)
+
+
+def test_compute_risk_k_edge_values() -> None:
+    assert compute_risk(0.5, 0.8, 0.0) == pytest.approx(0.5)  # k=0 -> risk = score
+    assert compute_risk(0.5, 0.8, 1.0) == pytest.approx(0.9)  # k=1 -> risk = score*(1+no2)
+
+
+def test_compute_risk_rejects_negative_k() -> None:
+    with pytest.raises(ValueError, match="k must be >= 0"):
+        compute_risk(0.5, 0.8, -0.1)
+
+
+def test_compute_risk_treats_missing_or_non_finite_no2_as_zero() -> None:
+    assert compute_risk(0.6, None, 0.5) == pytest.approx(0.6)
+    assert compute_risk(0.6, float("nan"), 0.5) == pytest.approx(0.6)
+    assert compute_risk(0.6, float("inf"), 0.5) == pytest.approx(0.6)
+
+
+def test_propose_thresholds_uses_median_and_p90() -> None:
+    from scripts.suggest_thresholds import propose_thresholds
+
+    percentiles = {"p50": 0.42, "p75": 0.78, "p90": 1.05, "p95": 1.32}
+    assert propose_thresholds(percentiles) == (0.42, 1.05)
 
 
 def test_get_database_url_override():
@@ -321,13 +366,129 @@ def test_read_and_align_rasters_falls_back_when_norm_raster_has_gap(tmp_path: Pa
     assert res.risk_rows[0][2] == pytest.approx(0.25)
 
 
+def test_discover_periods_from_dir_warns_about_old_risk_raster(tmp_path: Path):
+    p_dir = tmp_path / "2025-07-01_2025-07-10"
+    p_dir.mkdir()
+    (p_dir / "score.tif").write_bytes(b"")
+    (p_dir / "no2.tif").write_bytes(b"")
+    (p_dir / "risk.tif").write_bytes(b"")
+
+    with pytest.warns(RuntimeWarning, match="old additive formula"):
+        periods = discover_periods_from_dir(tmp_path, load_config())
+
+    assert len(periods) == 1
+
+
+def test_read_and_align_rasters_missing_no2_stores_null(tmp_path: Path):
+    np = pytest.importorskip("numpy")
+    from rasterio.transform import from_origin
+
+    transform = from_origin(420000.0, 4925000.0, 100.0, 100.0)
+    score_path = tmp_path / "score.tif"
+    no2_path = tmp_path / "no2.tif"
+
+    _write_raster(score_path, np.array([[0.5, 0.6]]), transform, nodata=None)
+    _write_raster(no2_path, np.array([[0.0001, np.nan]]), transform, nodata=None)
+
+    period = PeriodInput(
+        start_date=date(2025, 7, 1),
+        end_date=date(2025, 7, 10),
+        label="2025-07-01_2025-07-10",
+        score_raster=score_path,
+        no2_raster=no2_path,
+    )
+    res = _read(period, None)
+
+    by_score = {round(row[1], 1): row for row in res.risk_rows}
+    assert by_score[0.6][2] is None  # no valid NO2 -> NULL, not 0.0
+    assert by_score[0.6][3] == pytest.approx(0.6)  # risk stays equal to the score
+    assert len(res.no2_rows) == 1
+
+
+def _write_tif_drive_style(
+    path: Path, arr: np.ndarray, res: float, crs: str = "EPSG:3844", origin=(500000.0, 500000.0)
+) -> None:
+    """Write a TIFF without nodata in metadata (Drive export style)."""
+    rasterio = pytest.importorskip("rasterio")
+    from rasterio.transform import from_origin
+
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=arr.shape[0],
+        width=arr.shape[1],
+        count=1,
+        dtype="float64",
+        crs=crs,
+        transform=from_origin(origin[0], origin[1], res, res),
+    ) as dst:
+        dst.write(arr, 1)
+
+
+def _run_drive_style(tmp_path: Path, score: np.ndarray, no2: np.ndarray) -> CellGridResult:
+    """Run read_and_align_rasters with 10m input aggregated to 100m."""
+    _write_tif_drive_style(tmp_path / "score.tif", score, res=10.0)
+    _write_tif_drive_style(tmp_path / "no2.tif", no2, res=10.0)
+    period = PeriodInput(
+        start_date=date(2025, 7, 1),
+        end_date=date(2025, 7, 31),
+        label="t",
+        score_raster=tmp_path / "score.tif",
+        no2_raster=tmp_path / "no2.tif",
+    )
+    return read_and_align_rasters(
+        period,
+        metric_crs="EPSG:3844",
+        storage_crs="EPSG:4326",
+        k=0.5,
+        thresholds=(0.33, 0.66),
+        normalise_percentiles=(5.0, 95.0),
+        target_resolution_m=100.0,
+    )
+
+
+@pytest.mark.parametrize("target", ["score", "no2"])
+def test_single_fill_pixel_is_excluded_from_average(tmp_path: Path, target: str) -> None:
+    """A single -9999 pixel inside a 100-pixel cell is excluded from the average."""
+    np = pytest.importorskip("numpy")
+    score = np.full((20, 20), 0.5)  # 20x20 px of 10 m = 2x2 cells of 100 m
+    no2 = np.full((20, 20), 1e-4)
+    (score if target == "score" else no2)[3, 3] = -9999.0
+
+    cells = _run_drive_style(tmp_path, score, no2)
+
+    if target == "score":
+        assert all(abs(r[1] - 0.5) < 1e-6 for r in cells.risk_rows)
+    else:
+        assert all(abs(r[1] - 1e-4) < 1e-9 for r in cells.no2_rows)
+
+
+@pytest.mark.parametrize("target", ["score", "no2"])
+def test_fully_masked_cell_is_dropped(tmp_path: Path, target: str) -> None:
+    """A cell fully covered by -9999 (all 100 pixels) is dropped."""
+    np = pytest.importorskip("numpy")
+    score = np.full((20, 20), 0.5)
+    no2 = np.full((20, 20), 1e-4)
+    (score if target == "score" else no2)[0:10, 0:10] = -9999.0
+
+    cells = _run_drive_style(tmp_path, score, no2)
+
+    rows = cells.risk_rows if target == "score" else cells.no2_rows
+    assert len(rows) == 3  # the masked cell is missing, the other 3 remain
+    assert all(r[1] >= 0 for r in rows)
+
+
 def test_run_loader_uses_configured_default_resolution(monkeypatch):
     cfg = load_config()
     captured: dict[str, object] = {}
+    cursor_cm = MagicMock()
+    cur = cursor_cm.__enter__.return_value
+    cur.fetchone.return_value = None  # no existing model_runs row
 
     class FakeConn:
         def cursor(self):
-            return MagicMock()
+            return cursor_cm
 
         def commit(self):
             captured["committed"] = True
@@ -361,7 +522,8 @@ def test_run_loader_uses_configured_default_resolution(monkeypatch):
         score_raster=Path("score.tif"),
         no2_raster=Path("no2.tif"),
     )
-    results = run_loader([period], config=cfg, database_url="postgresql+psycopg2://u:p@h/db")
+    with pytest.warns(RuntimeWarning, match="calibrated"):
+        results = run_loader([period], config=cfg, database_url="postgresql+psycopg2://u:p@h/db")
 
     assert results == [(1, 0, 0)]
     assert captured["target_resolution_m"] == cfg.risk.resolution_m
@@ -369,13 +531,59 @@ def test_run_loader_uses_configured_default_resolution(monkeypatch):
     assert captured["committed"] is True
     assert "rolled_back" not in captured
 
+    inserts = [
+        call for call in cur.execute.call_args_list if "INSERT INTO model_runs" in str(call.args[0])
+    ]
+    assert len(inserts) == 1
+    payload = json.loads(inserts[0].args[1][1])
+    assert payload["risk_formula"] == RISK_FORMULA == "multiplicative_amplifier"
+    assert payload["k"] == cfg.risk.k
 
-def test_run_loader_rolls_back_on_failure(monkeypatch):
-    captured: dict[str, object] = {}
+
+def test_run_loader_rejects_reused_version_with_another_formula(monkeypatch):
+    cursor_cm = MagicMock()
+    cursor_cm.__enter__.return_value.fetchone.return_value = (
+        {"risk_formula": "additive"},
+        "v1",
+    )
 
     class FakeConn:
         def cursor(self):
-            return MagicMock()
+            return cursor_cm
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    fake_psycopg2 = types.ModuleType("psycopg2")
+    fake_psycopg2.connect = lambda *args, **kwargs: FakeConn()
+    monkeypatch.setitem(sys.modules, "psycopg2", fake_psycopg2)
+
+    period = PeriodInput(
+        start_date=date(2025, 7, 1),
+        end_date=date(2025, 7, 10),
+        label="2025-07-01_2025-07-10",
+        score_raster=Path("score.tif"),
+        no2_raster=Path("no2.tif"),
+    )
+    with pytest.warns(RuntimeWarning, match="calibrated"):
+        with pytest.raises(ValueError, match="risk_formula"):
+            run_loader([period], model_version="v1", database_url="postgresql://u:p@h/db")
+
+
+def test_run_loader_rolls_back_on_failure(monkeypatch):
+    captured: dict[str, object] = {}
+    cursor_cm = MagicMock()
+    cursor_cm.__enter__.return_value.fetchone.return_value = None
+
+    class FakeConn:
+        def cursor(self):
+            return cursor_cm
 
         def commit(self):
             captured["committed"] = True
@@ -404,8 +612,9 @@ def test_run_loader_rolls_back_on_failure(monkeypatch):
         score_raster=Path("score.tif"),
         no2_raster=Path("no2.tif"),
     )
-    with pytest.raises(RuntimeError, match="bad raster"):
-        run_loader([period], truncate=True, database_url="postgresql://u:p@h/db")
+    with pytest.warns(RuntimeWarning, match="calibrated"):
+        with pytest.raises(RuntimeError, match="bad raster"):
+            run_loader([period], truncate=True, database_url="postgresql://u:p@h/db")
 
     assert captured["rolled_back"] is True
     assert "committed" not in captured

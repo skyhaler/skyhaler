@@ -34,7 +34,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--score", type=Path, help="Single-period ambrosia score GeoTIFF.")
     parser.add_argument("--no2", type=Path, help="Single-period NO2 GeoTIFF.")
     parser.add_argument("--no2-norm", type=Path, help="Optional normalized NO2 GeoTIFF.")
-    parser.add_argument("--risk", type=Path, help="Optional pre-computed risk GeoTIFF.")
     parser.add_argument("--start-date", type=str, help="Period start date (YYYY-MM-DD).")
     parser.add_argument("--end-date", type=str, help="Period end date (YYYY-MM-DD).")
     parser.add_argument("--label", type=str, help="Period label (e.g. 2025-07-01_2025-07-10).")
@@ -50,8 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model-version",
         type=str,
-        default="v1",
-        help="Model version stored in model_runs and risk_cells (default: v1).",
+        default="v2",
+        help="Model version stored in model_runs and risk_cells (default: v2).",
     )
     parser.add_argument(
         "--truncate",
@@ -91,7 +90,6 @@ def main(argv: list[str] | None = None) -> int:
                 score_raster=args.score,
                 no2_raster=args.no2,
                 no2_norm_raster=args.no2_norm,
-                risk_raster=args.risk,
             )
         ]
     else:

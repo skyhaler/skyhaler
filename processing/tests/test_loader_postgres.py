@@ -84,7 +84,10 @@ def test_one_command_reloads_all_results_into_an_empty_db(tmp_path: Path):
     # The SQLAlchemy-style URL from .env/.env.example must reach psycopg2 intact.
     assert _rows("SELECT count(*) FROM risk_cells") == [(4,)]
     assert _rows("SELECT count(*) FROM no2_cells") == [(4,)]
-    assert _rows("SELECT count(*) FROM model_runs WHERE version = 'v1'") == [(1,)]
+    assert _rows("SELECT count(*) FROM model_runs WHERE version = 'v2'") == [(1,)]
+    assert _rows("SELECT params->>'risk_formula' FROM model_runs WHERE version = 'v2'") == [
+        ("multiplicative_amplifier",)
+    ]
 
     # Geometry is stored as EPSG:4326 polygons that PostGIS considers valid.
     assert _rows(
@@ -96,7 +99,7 @@ def test_one_command_reloads_all_results_into_an_empty_db(tmp_path: Path):
         """
     ) == [(4,)]
     levels = _rows("SELECT DISTINCT risk_level FROM risk_cells ORDER BY risk_level")
-    assert levels == [("high",), ("low",)]
+    assert levels == [("high",), ("low",), ("medium",)]
 
     # Re-running without truncate replaces the period's cells instead of duplicating them.
     run_loader(
@@ -111,4 +114,38 @@ def test_one_command_reloads_all_results_into_an_empty_db(tmp_path: Path):
     assert _rows("SELECT count(*) FROM periods") == [(1,)]
 
     # model_runs metadata follows the effective config instead of going stale.
-    assert _rows("SELECT k FROM model_runs WHERE version = 'v1'") == [(cfg.risk.k,)]
+    assert _rows("SELECT k FROM model_runs WHERE version = 'v2'") == [(cfg.risk.k,)]
+
+
+def test_cells_without_no2_store_null(tmp_path: Path):
+    np = pytest.importorskip("numpy")
+    from rasterio.transform import from_origin
+
+    transform = from_origin(420000.0, 4925000.0, 100.0, 100.0)
+    score = tmp_path / "score.tif"
+    no2 = tmp_path / "no2.tif"
+    _write_raster(score, np.array([[0.5, 0.6]]), transform)
+    _write_raster(no2, np.array([[0.001, np.nan]]), transform)
+
+    period = PeriodInput(
+        start_date=date(2025, 7, 11),
+        end_date=date(2025, 7, 20),
+        label="2025-07-11_2025-07-20",
+        score_raster=score,
+        no2_raster=no2,
+    )
+    results = run_loader(
+        [period],
+        target_resolution_m=100.0,
+        truncate=True,
+        database_url=DATABASE_URL,
+    )
+    assert results == [(1, 2, 1)]
+
+    rows = _rows(
+        "SELECT ambrosia_score, no2_normalized, risk_value FROM risk_cells ORDER BY ambrosia_score"
+    )
+    # The cell without NO2 keeps risk = score and stores NULL, not 0.0.
+    assert rows[0][1] is None
+    assert rows[0][2] == pytest.approx(0.5)
+    assert rows[1][1] == pytest.approx(0.0)
