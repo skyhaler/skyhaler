@@ -1,5 +1,22 @@
 # skyhaler
 
+## Spatial API (issue #19)
+
+Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoints are under
+`/api/v1`:
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /risk/periods` | Available periods (start/end dates, label) |
+| `GET /risk/layers` | Available layers (`risk`, `no2`) |
+| `GET /risk/?minx=&miny=&maxx=&maxy=&start_date=&end_date=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, filtered by bbox + overlapping periods |
+| `GET /risk/no2?minx=&miny=&maxx=&maxy=&start_date=&end_date=&limit=` | NO₂ cells as GeoJSON `FeatureCollection` |
+
+Spatial filtering uses PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with
+`ST_AsGeoJSON`. Responses are validated with Pydantic models. Tests: mock-based unit tests plus
+`test_risk_postgis.py` (enabled with `SKYHALER_TEST_DATABASE_URL`) assert the endpoints return
+real PostGIS rows.
+
 ## Loading results into PostGIS
 
 Install the processing loader dependencies:
