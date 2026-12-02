@@ -1,0 +1,274 @@
+"""Integration test: risk endpoints return real data from PostGIS.
+
+Set ``SKYHALER_TEST_DATABASE_URL`` and apply migrations to enable it. CI does this in
+the ``test`` job (PostGIS service + ``alembic upgrade head``).
+
+These tests TRUNCATE the tables they use, so the URL must point at a throwaway database:
+the database name has to end with ``_test`` (e.g. ``skyhaler_test``), which keeps a
+``pytest`` run from wiping the development database.
+"""
+
+from __future__ import annotations
+
+import os
+
+import psycopg2
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+DATABASE_URL = os.getenv("SKYHALER_TEST_DATABASE_URL")
+TEST_DB_NAME = (
+    DATABASE_URL.replace("+psycopg2", "").rsplit("/", 1)[-1].split("?")[0] if DATABASE_URL else ""
+)
+
+pytestmark = [
+    pytest.mark.skipif(not DATABASE_URL, reason="SKYHALER_TEST_DATABASE_URL is not set"),
+    pytest.mark.skipif(
+        not TEST_DB_NAME.endswith("_test"),
+        reason="refusing to truncate a non-test database; set the URL to a database "
+        "whose name ends with '_test' (e.g. skyhaler_test)",
+    ),
+]
+
+CELL_POLYGON = "POLYGON((26 44.4, 26.1 44.4, 26.1 44.5, 26 44.5, 26 44.4))"
+FAR_POLYGON = "POLYGON((26.2 44.4, 26.3 44.4, 26.3 44.5, 26.2 44.5, 26.2 44.4))"
+
+CELL_BBOX = {"minx": 26.0, "miny": 44.4, "maxx": 26.1, "maxy": 44.5}
+FAR_BBOX = {"minx": 26.2, "miny": 44.4, "maxx": 26.3, "maxy": 44.5}
+BOTH_BBOX = {"minx": 26.0, "miny": 44.4, "maxx": 26.3, "maxy": 44.5}
+EMPTY_BBOX = {"minx": 26.4, "miny": 44.4, "maxx": 26.5, "maxy": 44.5}
+
+
+def _geom(wkt: str) -> str:
+    return f"ST_GeomFromText('{wkt}', 4326)"
+
+
+@pytest.fixture
+def seeded_db():
+    url = DATABASE_URL.replace("+psycopg2", "")
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute("TRUNCATE TABLE risk_cells, no2_cells, periods, model_runs CASCADE;")
+            cur.execute(
+                "INSERT INTO model_runs (version, params, k, metrics) "
+                "VALUES ('v2', '{}'::jsonb, 0.5, '{}'::jsonb);"
+            )
+            cur.execute(
+                "INSERT INTO periods (start_date, end_date, label) "
+                "VALUES ('2025-07-01', '2025-07-10', '2025-07-01_2025-07-10') RETURNING id;"
+            )
+            period_id = cur.fetchone()[0]
+            cur.execute(
+                "INSERT INTO risk_cells "
+                "(geom, period_id, ambrosia_score, no2_normalized, "
+                "risk_value, risk_level, model_version) VALUES "
+                f"({_geom(CELL_POLYGON)}, {period_id}, 0.7, 0.5, 0.875, 'high', 'v2'), "
+                f"({_geom(FAR_POLYGON)}, {period_id}, 0.2, NULL, 0.2, 'low', 'v2');"
+            )
+            cur.execute(
+                "INSERT INTO no2_cells (geom, period_id, no2_mol_m2, no2_normalized) VALUES "
+                f"({_geom(CELL_POLYGON)}, {period_id}, 0.0001, 0.5);"
+            )
+        conn.commit()
+    yield period_id
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute("TRUNCATE TABLE risk_cells, no2_cells, periods, model_runs CASCADE;")
+        conn.commit()
+
+
+@pytest.fixture
+def second_period(seeded_db: int):
+    """An August period with one cell on the same geometry as the July one."""
+    url = DATABASE_URL.replace("+psycopg2", "")
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO periods (start_date, end_date, label) "
+                "VALUES ('2025-08-01', '2025-08-10', '2025-08-01_2025-08-10') RETURNING id;"
+            )
+            period_id = cur.fetchone()[0]
+            cur.execute(
+                "INSERT INTO risk_cells "
+                "(geom, period_id, ambrosia_score, no2_normalized, "
+                "risk_value, risk_level, model_version) VALUES "
+                f"({_geom(CELL_POLYGON)}, {period_id}, 0.3, NULL, 0.3, 'medium', 'v2');"
+            )
+        conn.commit()
+    yield period_id
+    # The seeded_db teardown truncates everything, so no extra cleanup is needed.
+
+
+def test_periods_from_postgis(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get("/api/v1/risk/periods")
+    assert response.status_code == 200
+    periods = response.json()["periods"]
+    assert len(periods) == 1
+    assert periods[0]["label"] == "2025-07-01_2025-07-10"
+    assert periods[0]["kind"] == "decade"
+
+
+def test_period_kind_season(seeded_db: int) -> None:
+    url = DATABASE_URL.replace("+psycopg2", "")
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO periods (start_date, end_date, label) "
+                "VALUES ('2025-07-01', '2025-09-30', 'season-2025');"
+            )
+        conn.commit()
+    client = TestClient(app)
+    periods = {p["label"]: p for p in client.get("/api/v1/risk/periods").json()["periods"]}
+    assert periods["season-2025"]["kind"] == "season"
+    assert periods["2025-07-01_2025-07-10"]["kind"] == "decade"
+
+
+def test_risk_from_postgis(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get("/api/v1/risk", params={**CELL_BBOX, "period_id": seeded_db})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["count"] == 1
+    assert data["truncated"] is False
+    feature = data["features"][0]
+    assert feature["geometry"]["type"] == "Polygon"
+    assert feature["properties"]["risk_value"] == pytest.approx(0.875)
+    assert feature["properties"]["risk_level"] == "high"
+    assert feature["properties"]["no2_normalized"] == pytest.approx(0.5)
+
+
+def test_risk_bbox_excludes_far_cell(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get("/api/v1/risk", params={**EMPTY_BBOX, "period_id": seeded_db})
+    assert response.status_code == 200
+    assert response.json()["count"] == 0
+
+
+def test_risk_null_no2_from_postgis(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get("/api/v1/risk", params={**FAR_BBOX, "period_id": seeded_db})
+    assert response.status_code == 200
+    feature = response.json()["features"][0]
+    assert feature["properties"]["no2_normalized"] is None
+    assert feature["properties"]["risk_value"] == pytest.approx(0.2)
+
+
+def test_no2_from_postgis(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get("/api/v1/risk/no2", params={**CELL_BBOX, "period_id": seeded_db})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["count"] == 1
+    assert data["truncated"] is False
+    assert data["features"][0]["properties"]["no2_mol_m2"] == pytest.approx(0.0001)
+
+
+def test_risk_period_id_returns_single_period(seeded_db: int, second_period: int) -> None:
+    """Same geometry exists in two periods; period_id must return only the chosen one."""
+    client = TestClient(app)
+
+    july = client.get("/api/v1/risk", params={**CELL_BBOX, "period_id": seeded_db}).json()
+    assert july["count"] == 1
+    assert july["features"][0]["properties"]["risk_level"] == "high"
+    assert july["features"][0]["properties"]["period_id"] == seeded_db
+
+    august = client.get("/api/v1/risk", params={**CELL_BBOX, "period_id": second_period}).json()
+    assert august["count"] == 1
+    assert august["features"][0]["properties"]["risk_level"] == "medium"
+    assert august["features"][0]["properties"]["period_id"] == second_period
+
+
+def test_risk_unknown_period_id_is_empty(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get("/api/v1/risk", params={**CELL_BBOX, "period_id": seeded_db + 999})
+    assert response.status_code == 200
+    assert response.json()["count"] == 0
+
+
+def test_risk_period_id_and_dates_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk",
+        params={**CELL_BBOX, "period_id": seeded_db, "start_date": "2025-07-01"},
+    )
+    assert response.status_code == 422
+    assert "mutually exclusive" in response.json()["detail"]
+
+
+def test_risk_no_period_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get("/api/v1/risk", params=CELL_BBOX)
+    assert response.status_code == 422
+    assert "choose a period" in response.json()["detail"]
+
+
+def test_no2_period_validation_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    assert client.get("/api/v1/risk/no2", params=CELL_BBOX).status_code == 422
+    both = client.get(
+        "/api/v1/risk/no2",
+        params={**CELL_BBOX, "period_id": seeded_db, "end_date": "2025-07-31"},
+    )
+    assert both.status_code == 422
+
+
+def test_risk_inverted_date_range_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk",
+        params={**CELL_BBOX, "start_date": "2025-08-01", "end_date": "2025-07-01"},
+    )
+    assert response.status_code == 422
+
+
+def test_risk_truncated_true_and_keeps_highest_risk(seeded_db: int) -> None:
+    """2 cells match, limit=1 -> truncated, and the surviving cell is the riskiest."""
+    client = TestClient(app)
+    response = client.get("/api/v1/risk", params={**BOTH_BBOX, "period_id": seeded_db, "limit": 1})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["count"] == 1
+    assert data["truncated"] is True
+    assert data["features"][0]["properties"]["risk_level"] == "high"
+
+
+def test_risk_truncated_false_when_limit_equals_matches(seeded_db: int) -> None:
+    """Exactly ``limit`` matches is not truncation (the limit+1 probe row is absent)."""
+    client = TestClient(app)
+    response = client.get("/api/v1/risk", params={**BOTH_BBOX, "period_id": seeded_db, "limit": 2})
+    data = response.json()
+    assert data["count"] == 2
+    assert data["truncated"] is False
+    values = [f["properties"]["risk_value"] for f in data["features"]]
+    assert values == sorted(values, reverse=True)
+
+
+def test_risk_date_range_can_return_several_periods(seeded_db: int, second_period: int) -> None:
+    """Date ranges use overlap semantics, so one range can match several periods.
+
+    This is documented behavior of the date-range mode (useful for time-series
+    charts). Map views must use ``period_id`` instead.
+    """
+    client = TestClient(app)
+
+    def query(start: str, end: str) -> dict:
+        response = client.get(
+            "/api/v1/risk", params={**CELL_BBOX, "start_date": start, "end_date": end}
+        )
+        assert response.status_code == 200
+        return response.json()
+
+    july = query("2025-07-01", "2025-07-31")
+    assert july["count"] == 1
+    assert july["features"][0]["properties"]["risk_level"] == "high"
+
+    august = query("2025-08-01", "2025-08-31")
+    assert august["count"] == 1
+    assert august["features"][0]["properties"]["risk_level"] == "medium"
+
+    both = query("2025-07-01", "2025-08-31")
+    assert both["count"] == 2
+    assert {f["properties"]["period_id"] for f in both["features"]} == {seeded_db, second_period}

@@ -11,6 +11,25 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    services:
+      db:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: skyhaler
+          POSTGRES_PASSWORD: skyhaler
+          POSTGRES_DB: skyhaler_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U skyhaler -d skyhaler_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The integration tests truncate their tables, so they run against a throwaway
+      # database whose name ends in _test (enforced by test_risk_postgis.py).
+      DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test
+      SKYHALER_TEST_DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,6 +43,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
+          pip install -r requirements.txt
+
+      - name: Apply migrations to an empty database
+        run: alembic upgrade head
 
       - name: Run ruff check
         run: ruff check .

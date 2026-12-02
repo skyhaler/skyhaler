@@ -1,5 +1,83 @@
 # skyhaler
 
+## Spatial API (issue #19)
+
+Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoints are under
+`/api/v1`:
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /risk/periods` | Available periods: `id`, `start_date`, `end_date`, `label`, `kind` (`decade` or `season`) |
+| `GET /risk/layers` | Available layers (`risk`, `no2`) |
+| `GET /risk?minx=&miny=&maxx=&maxy=&period_id=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, highest `risk_value` first |
+| `GET /risk/no2?minx=&miny=&maxx=&maxy=&period_id=&limit=` | NO₂ cells as GeoJSON `FeatureCollection`, highest `no2_mol_m2` first |
+
+`minx`/`miny`/`maxx`/`maxy` are required and define the bounding box. Spatial filtering uses
+PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with `ST_AsGeoJSON`.
+
+**Choosing the time.** `period_id` selects exactly one period and is what the map should use.
+Alternatively, `start_date`/`end_date` select every period overlapping the range, so one range can
+return several periods (a decade and the season containing it) — useful for time-series charts but
+not for a single map frame. The two modes are mutually exclusive and one of them is required:
+passing both, or neither, returns `422`. An inverted range (`start_date` after `end_date`) also
+returns `422`. `kind` is `"season"` when a period spans more than 11 days, otherwise `"decade"`.
+
+**Ordering and truncation.** Results are ordered by descending value (`risk_value` for `/risk`,
+`no2_mol_m2` for `/no2`) with `id` as a stable tie-breaker. The repository fetches `limit + 1` rows,
+so `truncated: true` means more cells matched than were returned and the response holds only the
+highest-ranked `limit` of them.
+
+**Truncation policy.** A whole-city view is ~26k cells on the 100 m grid if the loader
+clips to the city limit, or ~48k cells if it fills the whole rectangle framing it (the
+loader writes the raster's full extent — GEE clipping produces a rectangular raster, not
+an AOI polygon clip). The default `limit` is `50000`: the complete Bucharest map arrives
+in a single request either way. Measured against a 220×220 stand-in (48,400 cells):
+
+| Cells | GeoJSON | gzipped | server time | peak memory |
+|-------|---------|---------|-------------|-------------|
+| ~26k (city bbox) | 7.4 MB | 650 KB | 2.1 s | 95 MB |
+| ~48k (full rectangle) | 14 MB | 1.2 MB | 2.4 s | 176 MB |
+
+Anything larger (a regional bbox) is cut to the highest-ranked `limit` cells and flagged
+with `truncated: true`; `limit` is capped at `50000`. When `truncated` is true the
+frontend must tell the user it is showing the top N cells and ask them to zoom in, rather
+than rendering an incomplete map as if it were complete. Raising the limit further only
+inflates the payload (tens of thousands of polygons), and rejecting large bboxes with
+`422` would block the primary city-wide view — vector tiles are the follow-up that removes
+the trade-off.
+
+**Production cost.** The endpoint is synchronous, so a city-wide request holds a
+threadpool worker for the whole build. At ~48k cells that is a couple of seconds and
+~176 MB of Python objects (one dict + Pydantic model per feature), so several users
+opening the map at once can produce memory spikes or queueing. This is acceptable for an
+early version but is worth knowing before the map goes public. Two mitigations, neither
+implemented yet:
+
+- **Cache the response** per `(period_id, bbox, limit, model_version)`: the data only
+  changes when the loader runs, so a short TTL cache removes almost all of the cost.
+- **Stream `ST_AsGeoJSON` straight through** instead of round-tripping each geometry
+  through `json.loads` + Pydantic re-validation (the larger fix; a follow-up issue).
+
+**NO₂ resolution.** NO₂ cells are served on the 100 m risk grid (upsampled from ~1.1 km
+Sentinel-5P pixels), so a single measurement appears as ~100 near-identical polygons. Responses are
+ordered by `no2_mol_m2` descending so a truncated response keeps the strongest values; serving NO₂
+on its native grid is a follow-up.
+
+Responses are validated with Pydantic models. Tests: mock-based unit tests plus
+`test_risk_postgis.py` (enabled with `SKYHALER_TEST_DATABASE_URL`) assert the endpoints return
+real PostGIS rows.
+
+The integration tests truncate the tables they use, so they refuse to run against a database whose
+name does not end in `_test` (this keeps a test run from wiping the development database):
+
+```bash
+docker exec skyhaler-db createdb -U skyhaler skyhaler_test   # once
+cd backend
+DATABASE_URL=postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test alembic upgrade head
+SKYHALER_TEST_DATABASE_URL=postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test \
+  python -m pytest tests/test_risk_postgis.py
+```
+
 ## Loading results into PostGIS
 
 Install the processing loader dependencies:
