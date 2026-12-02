@@ -3,7 +3,10 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+
+# A decade is ~10 days, a season spans months. Anything longer than this is a season.
+SEASON_MIN_DAYS = 11
 
 
 class PeriodResponse(BaseModel):
@@ -13,6 +16,13 @@ class PeriodResponse(BaseModel):
     label: str
 
     model_config = ConfigDict(from_attributes=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def kind(self) -> Literal["decade", "season"]:
+        """Lets the frontend slider tell decades and seasons apart."""
+        days = (self.end_date - self.start_date).days
+        return "season" if days > SEASON_MIN_DAYS else "decade"
 
 
 class PeriodsResponse(BaseModel):
@@ -49,6 +59,9 @@ class RiskFeatureCollection(BaseModel):
     type: Literal["FeatureCollection"] = "FeatureCollection"
     features: list[RiskCellFeature]
     count: int
+    # True when more cells matched than ``limit``; the response holds only the
+    # first ``limit`` ones in the endpoint's sort order (highest risk first).
+    truncated: bool = False
 
 
 class No2CellProperties(BaseModel):
@@ -67,6 +80,8 @@ class No2FeatureCollection(BaseModel):
     type: Literal["FeatureCollection"] = "FeatureCollection"
     features: list[No2CellFeature]
     count: int
+    # True when more cells matched than ``limit`` (highest NO2 first).
+    truncated: bool = False
 
 
 class BBoxQuery(BaseModel):

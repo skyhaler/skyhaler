@@ -1,8 +1,9 @@
-"""Tests for risk API endpoints and BBox validation."""
+"""Tests for risk API endpoints, period selection rules and BBox validation."""
 
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 
 from app.api.v1.risk import get_repository
 from app.main import app
-from app.schemas.risk import BBoxQuery
+from app.schemas.risk import BBoxQuery, PeriodResponse
 
 RISK_FEATURE = {
     "type": "Feature",
@@ -47,25 +48,35 @@ NO2_FEATURE = {
     },
 }
 
+BBOX_PARAMS = {"minx": 26.0, "miny": 44.4, "maxx": 26.2, "maxy": 44.5}
+
+
+def _period(period_id: int, start: date, end: date, label: str = "period") -> SimpleNamespace:
+    """Stand-in for a ``Period`` ORM row (the API validates attributes)."""
+    return SimpleNamespace(id=period_id, start_date=start, end_date=end, label=label)
+
 
 class FakeRepository:
     """Repository stub returning deterministic features, recording call arguments."""
 
     def __init__(self) -> None:
         self.calls: dict[str, Any] = {}
+        self.periods: list[Any] = []
         self.risk_features: list[dict[str, Any]] = []
         self.no2_features: list[dict[str, Any]] = []
+        self.risk_truncated = False
+        self.no2_truncated = False
 
     def get_periods(self):
-        return []
+        return self.periods
 
-    def get_risk_features(self, **kwargs) -> list[dict[str, Any]]:
+    def get_risk_features(self, **kwargs) -> tuple[list[dict[str, Any]], bool]:
         self.calls["risk"] = kwargs
-        return self.risk_features
+        return self.risk_features, self.risk_truncated
 
-    def get_no2_features(self, **kwargs) -> list[dict[str, Any]]:
+    def get_no2_features(self, **kwargs) -> tuple[list[dict[str, Any]], bool]:
         self.calls["no2"] = kwargs
-        return self.no2_features
+        return self.no2_features, self.no2_truncated
 
 
 @pytest.fixture
@@ -85,7 +96,19 @@ def clear_overrides():
     app.dependency_overrides.clear()
 
 
-def test_periods_endpoint(client: TestClient) -> None:
+def test_periods_endpoint(client: TestClient, fake_repo: FakeRepository) -> None:
+    fake_repo.periods = [
+        _period(1, date(2025, 7, 1), date(2025, 7, 10), "2025-07-01_2025-07-10"),
+        _period(2, date(2025, 7, 1), date(2025, 9, 30), "season-2025"),
+    ]
+    response = client.get("/api/v1/risk/periods")
+    assert response.status_code == 200
+    data = response.json()
+    assert [p["id"] for p in data["periods"]] == [1, 2]
+    assert [p["kind"] for p in data["periods"]] == ["decade", "season"]
+
+
+def test_periods_endpoint_empty(client: TestClient) -> None:
     response = client.get("/api/v1/risk/periods")
     assert response.status_code == 200
     assert response.json() == {"periods": []}
@@ -99,33 +122,43 @@ def test_layers_endpoint(client: TestClient) -> None:
 
 
 def test_risk_endpoint_requires_bbox(client: TestClient) -> None:
-    assert client.get("/api/v1/risk/").status_code == 422
+    assert client.get("/api/v1/risk").status_code == 422
 
 
 def test_risk_endpoint_returns_geojson(client: TestClient, fake_repo: FakeRepository) -> None:
     fake_repo.risk_features = [RISK_FEATURE]
-    response = client.get(
-        "/api/v1/risk/",
-        params={"minx": 26.0, "miny": 44.4, "maxx": 26.2, "maxy": 44.5},
-    )
+    response = client.get("/api/v1/risk", params={**BBOX_PARAMS, "period_id": 1})
     assert response.status_code == 200
     data = response.json()
     assert data["type"] == "FeatureCollection"
     assert data["count"] == 1
+    assert data["truncated"] is False
     assert data["features"][0] == RISK_FEATURE
     assert data["features"][0]["geometry"]["type"] == "Polygon"
 
 
-def test_risk_endpoint_passes_filters_to_repository(
+def test_risk_endpoint_passes_period_id_to_repository(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    response = client.get("/api/v1/risk", params={**BBOX_PARAMS, "period_id": 7})
+    assert response.status_code == 200
+    assert fake_repo.calls["risk"] == {
+        "bbox": (26.0, 44.4, 26.2, 44.5),
+        "period_id": 7,
+        "start_date": None,
+        "end_date": None,
+        "model_version": None,
+        "limit": 50000,
+    }
+
+
+def test_risk_endpoint_passes_date_range_to_repository(
     client: TestClient, fake_repo: FakeRepository
 ) -> None:
     response = client.get(
-        "/api/v1/risk/",
+        "/api/v1/risk",
         params={
-            "minx": 26.0,
-            "miny": 44.4,
-            "maxx": 26.2,
-            "maxy": 44.5,
+            **BBOX_PARAMS,
             "start_date": "2025-07-01",
             "end_date": "2025-07-31",
             "model_version": "v2",
@@ -135,6 +168,7 @@ def test_risk_endpoint_passes_filters_to_repository(
     assert response.status_code == 200
     assert fake_repo.calls["risk"] == {
         "bbox": (26.0, 44.4, 26.2, 44.5),
+        "period_id": None,
         "start_date": date(2025, 7, 1),
         "end_date": date(2025, 7, 31),
         "model_version": "v2",
@@ -143,12 +177,45 @@ def test_risk_endpoint_passes_filters_to_repository(
 
 
 def test_risk_endpoint_empty_result(client: TestClient) -> None:
+    response = client.get("/api/v1/risk", params={**BBOX_PARAMS, "period_id": 1})
+    assert response.status_code == 200
+    assert response.json() == {
+        "type": "FeatureCollection",
+        "features": [],
+        "count": 0,
+        "truncated": False,
+    }
+
+
+def test_risk_endpoint_reports_truncation(client: TestClient, fake_repo: FakeRepository) -> None:
+    fake_repo.risk_features = [RISK_FEATURE]
+    fake_repo.risk_truncated = True
+    response = client.get("/api/v1/risk", params={**BBOX_PARAMS, "period_id": 1, "limit": 1})
+    assert response.status_code == 200
+    assert response.json()["truncated"] is True
+
+
+def test_no2_endpoint_reports_truncation(client: TestClient, fake_repo: FakeRepository) -> None:
+    fake_repo.no2_features = [NO2_FEATURE]
+    fake_repo.no2_truncated = True
+    response = client.get("/api/v1/risk/no2", params={**BBOX_PARAMS, "period_id": 1, "limit": 1})
+    assert response.status_code == 200
+    assert response.json()["truncated"] is True
+
+
+def test_risk_endpoint_gzips_city_sized_payloads(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    """A city-wide payload is megabytes of GeoJSON, so it must go out gzipped."""
+    fake_repo.risk_features = [RISK_FEATURE] * 50
     response = client.get(
-        "/api/v1/risk/",
-        params={"minx": 26.0, "miny": 44.4, "maxx": 26.2, "maxy": 44.5},
+        "/api/v1/risk",
+        params={**BBOX_PARAMS, "period_id": 1},
+        headers={"Accept-Encoding": "gzip"},
     )
     assert response.status_code == 200
-    assert response.json() == {"type": "FeatureCollection", "features": [], "count": 0}
+    assert response.headers.get("content-encoding") == "gzip"
+    assert response.json()["count"] == 50
 
 
 def test_no2_endpoint_requires_bbox(client: TestClient) -> None:
@@ -157,51 +224,99 @@ def test_no2_endpoint_requires_bbox(client: TestClient) -> None:
 
 def test_no2_endpoint_returns_geojson(client: TestClient, fake_repo: FakeRepository) -> None:
     fake_repo.no2_features = [NO2_FEATURE]
-    response = client.get(
-        "/api/v1/risk/no2",
-        params={"minx": 26.0, "miny": 44.4, "maxx": 26.2, "maxy": 44.5},
-    )
+    response = client.get("/api/v1/risk/no2", params={**BBOX_PARAMS, "period_id": 1})
     assert response.status_code == 200
     data = response.json()
     assert data["count"] == 1
+    assert data["truncated"] is False
     assert data["features"][0] == NO2_FEATURE
+
+
+def test_no2_endpoint_passes_filters_to_repository(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    response = client.get(
+        "/api/v1/risk/no2",
+        params={**BBOX_PARAMS, "period_id": 4, "limit": 10},
+    )
+    assert response.status_code == 200
+    assert fake_repo.calls["no2"] == {
+        "bbox": (26.0, 44.4, 26.2, 44.5),
+        "period_id": 4,
+        "start_date": None,
+        "end_date": None,
+        "limit": 10,
+    }
+
+
+@pytest.mark.parametrize("path", ["/api/v1/risk", "/api/v1/risk/no2"])
+def test_period_id_and_dates_are_mutually_exclusive(client: TestClient, path: str) -> None:
+    response = client.get(
+        path,
+        params={**BBOX_PARAMS, "period_id": 1, "start_date": "2025-07-01"},
+    )
+    assert response.status_code == 422
+    assert "mutually exclusive" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["/api/v1/risk", "/api/v1/risk/no2"])
+def test_missing_period_selection_is_422(client: TestClient, path: str) -> None:
+    response = client.get(path, params=BBOX_PARAMS)
+    assert response.status_code == 422
+    assert "choose a period" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["/api/v1/risk", "/api/v1/risk/no2"])
+def test_inverted_date_range_is_422(client: TestClient, path: str) -> None:
+    response = client.get(
+        path,
+        params={**BBOX_PARAMS, "start_date": "2025-08-01", "end_date": "2025-07-01"},
+    )
+    assert response.status_code == 422
+    assert "must not be after" in response.json()["detail"]
 
 
 @pytest.mark.parametrize(
     ("params", "detail"),
     [
         (
-            {"minx": 26.2, "miny": 44.4, "maxx": 26.0, "maxy": 44.5},
+            {"minx": 26.2, "miny": 44.4, "maxx": 26.0, "maxy": 44.5, "period_id": 1},
             "minx must be less than maxx",
         ),
         (
-            {"minx": 26.0, "miny": 44.5, "maxx": 26.2, "maxy": 44.4},
+            {"minx": 26.0, "miny": 44.5, "maxx": 26.2, "maxy": 44.4, "period_id": 1},
             "miny must be less than maxy",
         ),
     ],
 )
 def test_risk_endpoint_invalid_bbox(client: TestClient, params: dict, detail: str) -> None:
-    response = client.get("/api/v1/risk/", params=params)
+    response = client.get("/api/v1/risk", params=params)
     assert response.status_code == 422
     assert detail in response.json()["detail"]
 
 
 @pytest.mark.parametrize("limit", [0, 50001])
 def test_risk_endpoint_rejects_out_of_range_limit(client: TestClient, limit: int) -> None:
-    response = client.get(
-        "/api/v1/risk/",
-        params={"minx": 26.0, "miny": 44.4, "maxx": 26.2, "maxy": 44.5, "limit": limit},
-    )
+    response = client.get("/api/v1/risk", params={**BBOX_PARAMS, "period_id": 1, "limit": limit})
     assert response.status_code == 422
 
 
 @pytest.mark.parametrize("limit", [1, 50000])
 def test_risk_endpoint_accepts_limit_boundaries(client: TestClient, limit: int) -> None:
-    response = client.get(
-        "/api/v1/risk/",
-        params={"minx": 26.0, "miny": 44.4, "maxx": 26.2, "maxy": 44.5, "limit": limit},
-    )
+    response = client.get("/api/v1/risk", params={**BBOX_PARAMS, "period_id": 1, "limit": limit})
     assert response.status_code == 200
+
+
+def test_period_response_kind_uses_eleven_day_boundary() -> None:
+    # 11 days apart is still a decade; a longer span is a season.
+    eleven = PeriodResponse.model_validate(
+        _period(1, date(2025, 7, 1), date(2025, 7, 12), "eleven")
+    )
+    twelve = PeriodResponse.model_validate(
+        _period(2, date(2025, 7, 1), date(2025, 7, 13), "twelve")
+    )
+    assert eleven.kind == "decade"
+    assert twelve.kind == "season"
 
 
 def test_bbox_query_validates_order() -> None:

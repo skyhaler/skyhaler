@@ -7,15 +7,61 @@ Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoi
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET /risk/periods` | Available periods (start/end dates, label) |
+| `GET /risk/periods` | Available periods: `id`, `start_date`, `end_date`, `label`, `kind` (`decade` or `season`) |
 | `GET /risk/layers` | Available layers (`risk`, `no2`) |
-| `GET /risk/?minx=&miny=&maxx=&maxy=&start_date=&end_date=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, filtered by bbox + overlapping periods |
-| `GET /risk/no2?minx=&miny=&maxx=&maxy=&start_date=&end_date=&limit=` | NO₂ cells as GeoJSON `FeatureCollection` |
+| `GET /risk?minx=&miny=&maxx=&maxy=&period_id=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, highest `risk_value` first |
+| `GET /risk/no2?minx=&miny=&maxx=&maxy=&period_id=&limit=` | NO₂ cells as GeoJSON `FeatureCollection`, highest `no2_mol_m2` first |
 
-Spatial filtering uses PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with
-`ST_AsGeoJSON`. Responses are validated with Pydantic models. Tests: mock-based unit tests plus
+`minx`/`miny`/`maxx`/`maxy` are required and define the bounding box. Spatial filtering uses
+PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with `ST_AsGeoJSON`.
+
+**Choosing the time.** `period_id` selects exactly one period and is what the map should use.
+Alternatively, `start_date`/`end_date` select every period overlapping the range, so one range can
+return several periods (a decade and the season containing it) — useful for time-series charts but
+not for a single map frame. The two modes are mutually exclusive and one of them is required:
+passing both, or neither, returns `422`. An inverted range (`start_date` after `end_date`) also
+returns `422`. `kind` is `"season"` when a period spans more than 11 days, otherwise `"decade"`.
+
+**Ordering and truncation.** Results are ordered by descending value (`risk_value` for `/risk`,
+`no2_mol_m2` for `/no2`) with `id` as a stable tie-breaker. The repository fetches `limit + 1` rows,
+so `truncated: true` means more cells matched than were returned and the response holds only the
+highest-ranked `limit` of them.
+
+**Truncation policy.** A whole-city view is ~26k cells on the 100 m grid if the loader
+clips to the city limit, or ~48k cells if it fills the whole rectangle framing it (the
+loader writes the raster's full extent — GEE clipping produces a rectangular raster, not
+an AOI polygon clip). The default `limit` is `50000`: the complete Bucharest map arrives
+in a single request either way. Measured against a ~26k-cell stand-in: ≈7.4 MB of GeoJSON,
+≈650 KB gzipped on the wire, ≈3 s server time, ≈96 MB peak memory. At the full ~48k
+rectangle that extrapolates to ≈14 MB / ≈1.2 MB gzipped / ≈6 s / ≈180 MB. Anything larger
+(a regional bbox) is cut to the highest-ranked `limit` cells and flagged with
+`truncated: true`; `limit` is capped at `50000`. When `truncated` is true the frontend
+must tell the user it is showing the top N cells and ask them to zoom in, rather than
+rendering an incomplete map as if it were complete. Raising the limit further only
+inflates the payload (tens of thousands of polygons), and rejecting large bboxes with
+`422` would block the primary city-wide view — vector tiles are the follow-up that removes
+the trade-off. A known optimization (stream `ST_AsGeoJSON` strings directly instead of
+round-tripping through `json.loads` + Pydantic) applies when this becomes a bottleneck.
+
+**NO₂ resolution.** NO₂ cells are served on the 100 m risk grid (upsampled from ~1.1 km
+Sentinel-5P pixels), so a single measurement appears as ~100 near-identical polygons. Responses are
+ordered by `no2_mol_m2` descending so a truncated response keeps the strongest values; serving NO₂
+on its native grid is a follow-up.
+
+Responses are validated with Pydantic models. Tests: mock-based unit tests plus
 `test_risk_postgis.py` (enabled with `SKYHALER_TEST_DATABASE_URL`) assert the endpoints return
 real PostGIS rows.
+
+The integration tests truncate the tables they use, so they refuse to run against a database whose
+name does not end in `_test` (this keeps a test run from wiping the development database):
+
+```bash
+docker exec skyhaler-db createdb -U skyhaler skyhaler_test   # once
+cd backend
+DATABASE_URL=postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test alembic upgrade head
+SKYHALER_TEST_DATABASE_URL=postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test \
+  python -m pytest tests/test_risk_postgis.py
+```
 
 ## Loading results into PostGIS
 
