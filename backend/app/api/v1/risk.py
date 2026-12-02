@@ -17,7 +17,7 @@ from app.schemas.risk import (
 
 router = APIRouter(prefix="/risk", tags=["risk"])
 
-# A whole-city view is ~23k cells on the 100 m grid, so the default is sized to return
+# A whole-city view is ~26k cells on the 100 m grid, so the default is sized to return
 # the complete map in one request. Anything larger (a regional bbox) is truncated in
 # favour of the highest-ranked cells and flagged with ``truncated``; the frontend must
 # then show a "showing top N cells, zoom in" notice instead of pretending the map is
