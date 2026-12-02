@@ -12,6 +12,7 @@ from app.schemas.risk import (
     No2FeatureCollection,
     PeriodResponse,
     PeriodsResponse,
+    PointRiskResponse,
     RiskFeatureCollection,
 )
 
@@ -190,3 +191,36 @@ def get_no2(
         count=len(features),
         truncated=truncated,
     )
+
+
+@router.get("/point", response_model=PointRiskResponse)
+def get_point_risk(
+    lon: float = Query(..., ge=-180, le=180, description="Longitude"),
+    lat: float = Query(..., ge=-90, le=90, description="Latitude"),
+    period_id: Optional[int] = Query(
+        None, description="Exactly one period. Mutually exclusive with start_date/end_date"
+    ),
+    start_date: Optional[date] = Query(
+        None, description="Periods overlapping this start date (may return several periods)"
+    ),
+    end_date: Optional[date] = Query(
+        None, description="Periods overlapping this end date (may return several periods)"
+    ),
+    repo: RiskRepository = Depends(get_repository),
+):
+    """Risk level at a point, plus distance to the nearest high-risk cell in meters.
+
+    Choose the time with ``period_id`` (one period) or a date range (every overlapping
+    period). Returns 404 when no risk cell contains the point.
+    """
+    validate_period_selection(period_id, start_date, end_date)
+    result = repo.get_point_risk(
+        lon=lon,
+        lat=lat,
+        period_id=period_id,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail="no risk cell at this point")
+    return result
