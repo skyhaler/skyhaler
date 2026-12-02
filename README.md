@@ -31,17 +31,32 @@ highest-ranked `limit` of them.
 clips to the city limit, or ~48k cells if it fills the whole rectangle framing it (the
 loader writes the raster's full extent — GEE clipping produces a rectangular raster, not
 an AOI polygon clip). The default `limit` is `50000`: the complete Bucharest map arrives
-in a single request either way. Measured against a ~26k-cell stand-in: ≈7.4 MB of GeoJSON,
-≈650 KB gzipped on the wire, ≈3 s server time, ≈96 MB peak memory. At the full ~48k
-rectangle that extrapolates to ≈14 MB / ≈1.2 MB gzipped / ≈6 s / ≈180 MB. Anything larger
-(a regional bbox) is cut to the highest-ranked `limit` cells and flagged with
-`truncated: true`; `limit` is capped at `50000`. When `truncated` is true the frontend
-must tell the user it is showing the top N cells and ask them to zoom in, rather than
-rendering an incomplete map as if it were complete. Raising the limit further only
+in a single request either way. Measured against a 220×220 stand-in (48,400 cells):
+
+| Cells | GeoJSON | gzipped | server time | peak memory |
+|-------|---------|---------|-------------|-------------|
+| ~26k (city bbox) | 7.4 MB | 650 KB | 2.1 s | 95 MB |
+| ~48k (full rectangle) | 14 MB | 1.2 MB | 2.4 s | 176 MB |
+
+Anything larger (a regional bbox) is cut to the highest-ranked `limit` cells and flagged
+with `truncated: true`; `limit` is capped at `50000`. When `truncated` is true the
+frontend must tell the user it is showing the top N cells and ask them to zoom in, rather
+than rendering an incomplete map as if it were complete. Raising the limit further only
 inflates the payload (tens of thousands of polygons), and rejecting large bboxes with
 `422` would block the primary city-wide view — vector tiles are the follow-up that removes
-the trade-off. A known optimization (stream `ST_AsGeoJSON` strings directly instead of
-round-tripping through `json.loads` + Pydantic) applies when this becomes a bottleneck.
+the trade-off.
+
+**Production cost.** The endpoint is synchronous, so a city-wide request holds a
+threadpool worker for the whole build. At ~48k cells that is a couple of seconds and
+~176 MB of Python objects (one dict + Pydantic model per feature), so several users
+opening the map at once can produce memory spikes or queueing. This is acceptable for an
+early version but is worth knowing before the map goes public. Two mitigations, neither
+implemented yet:
+
+- **Cache the response** per `(period_id, bbox, limit, model_version)`: the data only
+  changes when the loader runs, so a short TTL cache removes almost all of the cost.
+- **Stream `ST_AsGeoJSON` straight through** instead of round-tripping each geometry
+  through `json.loads` + Pydantic re-validation (the larger fix; a follow-up issue).
 
 **NO₂ resolution.** NO₂ cells are served on the 100 m risk grid (upsampled from ~1.1 km
 Sentinel-5P pixels), so a single measurement appears as ~100 near-identical polygons. Responses are
