@@ -84,6 +84,20 @@ class No2FeatureCollection(BaseModel):
     truncated: bool = False
 
 
+class PointRiskResponse(BaseModel):
+    """Risk level at a point, plus distance to the nearest high-risk cell (meters)."""
+
+    lon: float
+    lat: float
+    risk_level: str
+    risk_value: float
+    ambrosia_score: float
+    no2_normalized: float | None
+    nearest_high_risk_m: float | None
+    model_version: str
+    period_id: int
+
+
 class BBoxQuery(BaseModel):
     minx: float = Field(..., ge=-180, le=180)
     miny: float = Field(..., ge=-90, le=90)
