@@ -18,13 +18,16 @@ PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with `ST_AsGeo
 
 **Point lookup.** `/risk/point` returns the cell covering `lon`/`lat` plus
 `nearest_high_risk_m`, the distance in meters to the nearest `risk_level = "high"` cell in the
-same period. It uses the same period rules as `/risk` (`period_id` or a date range, one of them
-required). Two cases are normal and return no error: a point that no cell covers returns
-`404` (`no risk cell at this point`), and `nearest_high_risk_m` is `null` when the selected
-period has no high-risk cell. `ST_Intersects` is used rather than `ST_Contains`, so a point
-exactly on an edge between two cells resolves to the higher-risk neighbour instead of 404.
-The distance query takes KNN candidates from the geometry GiST index and computes the exact
-geography distance only for those, so it does not scan and sort every high-risk cell.
+same period. In date-range mode the cell with the highest `risk_value` among the matching
+periods is returned, and `nearest_high_risk_m` is measured within that cell's period (see the
+returned `period_id`). Map views should pass `period_id` so the period is explicit. It uses the
+same period rules as `/risk` (`period_id` or a date range, one of them required). Two cases are
+normal and return no error: a point that no cell covers returns `404` (`no risk cell at this
+point`), and `nearest_high_risk_m` is `null` when the selected period has no high-risk cell.
+`ST_Intersects` is used rather than `ST_Contains`, so a point exactly on an edge between two
+cells resolves to the higher-risk neighbour instead of 404. The distance query takes KNN
+candidates from the geometry GiST index and computes the exact geography distance only for
+those, so it does not scan and sort every high-risk cell.
 
 **Choosing the time.** `period_id` selects exactly one period and is what the map should use.
 Alternatively, `start_date`/`end_date` select every period overlapping the range, so one range can
