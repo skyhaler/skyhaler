@@ -272,3 +272,76 @@ def test_risk_date_range_can_return_several_periods(seeded_db: int, second_perio
     both = query("2025-07-01", "2025-08-31")
     assert both["count"] == 2
     assert {f["properties"]["period_id"] for f in both["features"]} == {seeded_db, second_period}
+
+
+def test_point_from_postgis(seeded_db: int) -> None:
+    """Point inside the seeded high-risk cell returns its fields; nearest is itself (0 m)."""
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.05, "lat": 44.45, "period_id": seeded_db},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["lon"] == 26.05
+    assert data["lat"] == 44.45
+    assert data["risk_level"] == "high"
+    assert data["risk_value"] == pytest.approx(0.875)
+    assert data["ambrosia_score"] == pytest.approx(0.7)
+    assert data["no2_normalized"] == pytest.approx(0.5)
+    assert data["model_version"] == "v2"
+    assert data["period_id"] == seeded_db
+    assert data["nearest_high_risk_m"] == pytest.approx(0.0, abs=1.0)
+
+
+def test_point_in_low_risk_cell_has_distance_to_high_risk(seeded_db: int) -> None:
+    """Point in the low-risk cell: fields from that cell, distance to nearest high > 0."""
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.25, "lat": 44.45, "period_id": seeded_db},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["risk_level"] == "low"
+    assert data["risk_value"] == pytest.approx(0.2)
+    assert data["nearest_high_risk_m"] is not None
+    assert data["nearest_high_risk_m"] > 0
+    # ~0.15 degrees longitude at Bucharest latitude ≈ 12 km
+    assert 5000 < data["nearest_high_risk_m"] < 20000
+
+
+def test_point_outside_all_cells_is_404(seeded_db: int) -> None:
+    """Point with no covering cell returns 404."""
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.5, "lat": 44.6, "period_id": seeded_db},
+    )
+    assert response.status_code == 404
+
+
+def test_point_period_id_and_dates_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.05, "lat": 44.45, "period_id": seeded_db, "start_date": "2025-07-01"},
+    )
+    assert response.status_code == 422
+    assert "mutually exclusive" in response.json()["detail"]
+
+
+def test_point_no_period_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get("/api/v1/risk/point", params={"lon": 26.05, "lat": 44.45})
+    assert response.status_code == 422
+    assert "choose a period" in response.json()["detail"]
+
+
+def test_point_inverted_date_range_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.05, "lat": 44.45, "start_date": "2025-08-01", "end_date": "2025-07-01"},
+    )
+    assert response.status_code == 422

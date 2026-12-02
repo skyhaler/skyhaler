@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 from fastapi.testclient import TestClient
@@ -49,6 +49,19 @@ NO2_FEATURE = {
 }
 
 BBOX_PARAMS = {"minx": 26.0, "miny": 44.4, "maxx": 26.2, "maxy": 44.5}
+POINT_PARAMS = {"lon": 26.05, "lat": 44.45}
+
+POINT_RISK = {
+    "lon": 26.05,
+    "lat": 44.45,
+    "risk_level": "high",
+    "risk_value": 0.875,
+    "ambrosia_score": 0.7,
+    "no2_normalized": 0.5,
+    "nearest_high_risk_m": 0.0,
+    "model_version": "v2",
+    "period_id": 1,
+}
 
 
 def _period(period_id: int, start: date, end: date, label: str = "period") -> SimpleNamespace:
@@ -64,6 +77,7 @@ class FakeRepository:
         self.periods: list[Any] = []
         self.risk_features: list[dict[str, Any]] = []
         self.no2_features: list[dict[str, Any]] = []
+        self.point_risk: Optional[dict[str, Any]] = None
         self.risk_truncated = False
         self.no2_truncated = False
 
@@ -77,6 +91,10 @@ class FakeRepository:
     def get_no2_features(self, **kwargs) -> tuple[list[dict[str, Any]], bool]:
         self.calls["no2"] = kwargs
         return self.no2_features, self.no2_truncated
+
+    def get_point_risk(self, **kwargs) -> Optional[dict[str, Any]]:
+        self.calls["point"] = kwargs
+        return self.point_risk
 
 
 @pytest.fixture
@@ -247,6 +265,107 @@ def test_no2_endpoint_passes_filters_to_repository(
         "end_date": None,
         "limit": 10,
     }
+
+
+def test_point_endpoint_returns_risk(client: TestClient, fake_repo: FakeRepository) -> None:
+    fake_repo.point_risk = POINT_RISK
+    response = client.get("/api/v1/risk/point", params={**POINT_PARAMS, "period_id": 1})
+    assert response.status_code == 200
+    data = response.json()
+    assert data == POINT_RISK
+
+
+def test_point_endpoint_404_when_no_cell(client: TestClient, fake_repo: FakeRepository) -> None:
+    fake_repo.point_risk = None
+    response = client.get("/api/v1/risk/point", params={**POINT_PARAMS, "period_id": 1})
+    assert response.status_code == 404
+    assert "no risk cell" in response.json()["detail"]
+
+
+def test_point_endpoint_passes_filters_to_repository(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    fake_repo.point_risk = POINT_RISK
+    response = client.get(
+        "/api/v1/risk/point",
+        params={
+            **POINT_PARAMS,
+            "period_id": 7,
+            "start_date": "2025-07-01",
+            "end_date": "2025-07-31",
+        },
+    )
+    assert response.status_code == 422  # period_id + dates are mutually exclusive
+
+
+def test_point_endpoint_passes_period_id_to_repository(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    fake_repo.point_risk = POINT_RISK
+    response = client.get("/api/v1/risk/point", params={**POINT_PARAMS, "period_id": 7})
+    assert response.status_code == 200
+    assert fake_repo.calls["point"] == {
+        "lon": 26.05,
+        "lat": 44.45,
+        "period_id": 7,
+        "start_date": None,
+        "end_date": None,
+    }
+
+
+def test_point_endpoint_passes_date_range_to_repository(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    fake_repo.point_risk = POINT_RISK
+    response = client.get(
+        "/api/v1/risk/point",
+        params={
+            **POINT_PARAMS,
+            "start_date": "2025-07-01",
+            "end_date": "2025-07-31",
+        },
+    )
+    assert response.status_code == 200
+    assert fake_repo.calls["point"] == {
+        "lon": 26.05,
+        "lat": 44.45,
+        "period_id": None,
+        "start_date": date(2025, 7, 1),
+        "end_date": date(2025, 7, 31),
+    }
+
+
+@pytest.mark.parametrize("params", [{"lon": 26.05}, {"lat": 44.45}, {}])
+def test_point_endpoint_requires_lon_and_lat(client: TestClient, params: dict) -> None:
+    response = client.get("/api/v1/risk/point", params={**params, "period_id": 1})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/api/v1/risk/point"])
+def test_point_period_id_and_dates_are_mutually_exclusive(client: TestClient, path: str) -> None:
+    response = client.get(
+        path,
+        params={**POINT_PARAMS, "period_id": 1, "start_date": "2025-07-01"},
+    )
+    assert response.status_code == 422
+    assert "mutually exclusive" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["/api/v1/risk/point"])
+def test_point_missing_period_selection_is_422(client: TestClient, path: str) -> None:
+    response = client.get(path, params=POINT_PARAMS)
+    assert response.status_code == 422
+    assert "choose a period" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("path", ["/api/v1/risk/point"])
+def test_point_inverted_date_range_is_422(client: TestClient, path: str) -> None:
+    response = client.get(
+        path,
+        params={**POINT_PARAMS, "start_date": "2025-08-01", "end_date": "2025-07-01"},
+    )
+    assert response.status_code == 422
+    assert "must not be after" in response.json()["detail"]
 
 
 @pytest.mark.parametrize("path", ["/api/v1/risk", "/api/v1/risk/no2"])
