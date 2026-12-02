@@ -194,13 +194,14 @@ class RiskRepository:
             return None
         cell: RiskCell = row[0]
 
-        # 2. Nearest high-risk cell. The KNN operator (<->) uses the geometry GiST index to
-        # pick a few candidates; exact geography distance is computed only for those. The
-        # Period join is required in date-range mode because period_conds references Period.
+        # 2. Nearest high-risk cell in the SAME period as the cell found above. In
+        # date-range mode period_conds can match several periods; searching all of them
+        # would make the distance describe a different period than the returned cell.
+        # The KNN operator (<->) uses the geometry GiST index to pick a few candidates;
+        # exact geography distance is computed only for those.
         candidates = (
             select(RiskCell.geom.label("geom"))
-            .join(Period, RiskCell.period_id == Period.id)
-            .where(RiskCell.risk_level == "high", *period_conds)
+            .where(RiskCell.risk_level == "high", RiskCell.period_id == cell.period_id)
             .order_by(RiskCell.geom.op("<->")(point))
             .limit(NEAREST_CANDIDATES)
             .subquery()

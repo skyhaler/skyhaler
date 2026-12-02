@@ -374,3 +374,32 @@ def test_point_on_cell_edge_is_found(seeded_db: int) -> None:
     )
     assert response.status_code == 200
     assert response.json()["risk_level"] == "high"
+
+
+def test_point_nearest_high_is_in_same_period_as_cell(seeded_db: int, second_period: int) -> None:
+    """Date range spans July and August; the distance must come from the cell's period.
+
+    At the far cell, August's 'medium' cell wins on risk_value and August has no
+    high-risk cell, so the distance must be None. Searching every matching period would
+    wrongly find July's high-risk cell (~12 km away).
+    """
+    url = DATABASE_URL.replace("+psycopg2", "")
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO risk_cells "
+                "(geom, period_id, ambrosia_score, no2_normalized, "
+                "risk_value, risk_level, model_version) VALUES "
+                f"({_geom(FAR_POLYGON)}, {second_period}, 0.5, NULL, 0.5, 'medium', 'v2');"
+            )
+        conn.commit()
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.25, "lat": 44.45, "start_date": "2025-07-01", "end_date": "2025-08-31"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["period_id"] == second_period
+    assert data["risk_level"] == "medium"
+    assert data["nearest_high_risk_m"] is None
