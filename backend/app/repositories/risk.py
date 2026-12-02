@@ -5,7 +5,6 @@ from typing import Any, Optional
 from geoalchemy2 import Geography
 from geoalchemy2.functions import (
     ST_AsGeoJSON,
-    ST_Contains,
     ST_Intersects,
     ST_MakeEnvelope,
     ST_MakePoint,
@@ -17,6 +16,10 @@ from sqlalchemy.orm import Session
 from app.models import No2Cell, Period, RiskCell
 
 BBox = tuple[float, float, float, float]
+
+# KNN candidates taken from the geometry GiST index before computing exact meters.
+# More than one because planar degree order and true metric order can differ on near-ties.
+NEAREST_CANDIDATES = 10
 
 
 class RiskRepository:
@@ -169,19 +172,20 @@ class RiskRepository:
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
     ) -> Optional[dict[str, Any]]:
-        """Return the risk cell containing (lon, lat) plus distance to nearest high-risk cell.
+        """Return the risk cell at (lon, lat) plus distance to the nearest high-risk cell.
 
-        Returns ``None`` when no cell contains the point. Distance is computed on the
-        geography type so the result is in meters (WGS 84 spheroid).
+        Returns ``None`` when no cell covers the point. Distance is in meters (geography,
+        WGS 84 spheroid); ``nearest_high_risk_m`` is None if the period has no high cell.
         """
         point = ST_SetSRID(ST_MakePoint(lon, lat), 4326)
         period_conds = self._period_conditions(RiskCell.period_id, period_id, start_date, end_date)
 
-        # 1. Cell containing the point (highest risk first if several overlap).
+        # 1. Cell covering the point. ST_Intersects (not ST_Contains) so a point exactly on
+        # a shared edge still resolves; the highest-risk neighbour wins.
         cell_stmt = (
             select(RiskCell)
             .join(Period, RiskCell.period_id == Period.id)
-            .where(ST_Contains(RiskCell.geom, point), *period_conds)
+            .where(ST_Intersects(RiskCell.geom, point), *period_conds)
             .order_by(RiskCell.risk_value.desc(), RiskCell.id)
             .limit(1)
         )
@@ -190,18 +194,24 @@ class RiskRepository:
             return None
         cell: RiskCell = row[0]
 
-        # 2. Distance to the nearest high-risk cell, in meters.
-        dist_expr = func.ST_Distance(
-            cast(RiskCell.geom, Geography),
-            cast(point, Geography),
-        )
-        dist_stmt = (
-            select(dist_expr)
+        # 2. Nearest high-risk cell. The KNN operator (<->) uses the geometry GiST index to
+        # pick a few candidates; exact geography distance is computed only for those. The
+        # Period join is required in date-range mode because period_conds references Period.
+        candidates = (
+            select(RiskCell.geom.label("geom"))
+            .join(Period, RiskCell.period_id == Period.id)
             .where(RiskCell.risk_level == "high", *period_conds)
-            .order_by(dist_expr)
-            .limit(1)
+            .order_by(RiskCell.geom.op("<->")(point))
+            .limit(NEAREST_CANDIDATES)
+            .subquery()
         )
-        nearest_m = self.session.execute(dist_stmt).scalar()
+        nearest_m = self.session.execute(
+            select(
+                func.min(
+                    func.ST_Distance(cast(candidates.c.geom, Geography), cast(point, Geography))
+                )
+            )
+        ).scalar()
 
         return {
             "lon": lon,

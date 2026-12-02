@@ -282,22 +282,6 @@ def test_point_endpoint_404_when_no_cell(client: TestClient, fake_repo: FakeRepo
     assert "no risk cell" in response.json()["detail"]
 
 
-def test_point_endpoint_passes_filters_to_repository(
-    client: TestClient, fake_repo: FakeRepository
-) -> None:
-    fake_repo.point_risk = POINT_RISK
-    response = client.get(
-        "/api/v1/risk/point",
-        params={
-            **POINT_PARAMS,
-            "period_id": 7,
-            "start_date": "2025-07-01",
-            "end_date": "2025-07-31",
-        },
-    )
-    assert response.status_code == 422  # period_id + dates are mutually exclusive
-
-
 def test_point_endpoint_passes_period_id_to_repository(
     client: TestClient, fake_repo: FakeRepository
 ) -> None:
@@ -341,27 +325,28 @@ def test_point_endpoint_requires_lon_and_lat(client: TestClient, params: dict) -
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("path", ["/api/v1/risk/point"])
-def test_point_period_id_and_dates_are_mutually_exclusive(client: TestClient, path: str) -> None:
+def test_point_period_id_and_dates_are_mutually_exclusive(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
     response = client.get(
-        path,
+        "/api/v1/risk/point",
         params={**POINT_PARAMS, "period_id": 1, "start_date": "2025-07-01"},
     )
     assert response.status_code == 422
     assert "mutually exclusive" in response.json()["detail"]
 
 
-@pytest.mark.parametrize("path", ["/api/v1/risk/point"])
-def test_point_missing_period_selection_is_422(client: TestClient, path: str) -> None:
-    response = client.get(path, params=POINT_PARAMS)
+def test_point_missing_period_selection_is_422(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    response = client.get("/api/v1/risk/point", params=POINT_PARAMS)
     assert response.status_code == 422
     assert "choose a period" in response.json()["detail"]
 
 
-@pytest.mark.parametrize("path", ["/api/v1/risk/point"])
-def test_point_inverted_date_range_is_422(client: TestClient, path: str) -> None:
+def test_point_inverted_date_range_is_422(client: TestClient, fake_repo: FakeRepository) -> None:
     response = client.get(
-        path,
+        "/api/v1/risk/point",
         params={**POINT_PARAMS, "start_date": "2025-08-01", "end_date": "2025-07-01"},
     )
     assert response.status_code == 422

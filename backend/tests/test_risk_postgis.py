@@ -345,3 +345,32 @@ def test_point_inverted_date_range_is_422(seeded_db: int) -> None:
         params={"lon": 26.05, "lat": 44.45, "start_date": "2025-08-01", "end_date": "2025-07-01"},
     )
     assert response.status_code == 422
+
+
+def test_point_date_range_scopes_nearest_high_to_matching_periods(
+    seeded_db: int, second_period: int
+) -> None:
+    """August has only a 'medium' cell, so no high-risk cell exists in that date range.
+
+    A cross join with the periods table would see July's high cell and return 0 m.
+    """
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.05, "lat": 44.45, "start_date": "2025-08-01", "end_date": "2025-08-31"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["risk_level"] == "medium"
+    assert data["nearest_high_risk_m"] is None
+
+
+def test_point_on_cell_edge_is_found(seeded_db: int) -> None:
+    """A point exactly on the cell boundary must resolve, not 404."""
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.1, "lat": 44.45, "period_id": seeded_db},
+    )
+    assert response.status_code == 200
+    assert response.json()["risk_level"] == "high"
