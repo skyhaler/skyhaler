@@ -2,8 +2,16 @@ import json
 from datetime import date
 from typing import Any, Optional
 
-from geoalchemy2.functions import ST_AsGeoJSON, ST_Intersects, ST_MakeEnvelope
-from sqlalchemy import and_, select
+from geoalchemy2 import Geography
+from geoalchemy2.functions import (
+    ST_AsGeoJSON,
+    ST_Contains,
+    ST_Intersects,
+    ST_MakeEnvelope,
+    ST_MakePoint,
+    ST_SetSRID,
+)
+from sqlalchemy import and_, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.models import No2Cell, Period, RiskCell
@@ -152,3 +160,57 @@ class RiskRepository:
             for cell, geometry_json in rows
         ]
         return features, truncated
+
+    def get_point_risk(
+        self,
+        lon: float,
+        lat: float,
+        period_id: Optional[int] = None,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Return the risk cell containing (lon, lat) plus distance to nearest high-risk cell.
+
+        Returns ``None`` when no cell contains the point. Distance is computed on the
+        geography type so the result is in meters (WGS 84 spheroid).
+        """
+        point = ST_SetSRID(ST_MakePoint(lon, lat), 4326)
+        period_conds = self._period_conditions(RiskCell.period_id, period_id, start_date, end_date)
+
+        # 1. Cell containing the point (highest risk first if several overlap).
+        cell_stmt = (
+            select(RiskCell)
+            .join(Period, RiskCell.period_id == Period.id)
+            .where(ST_Contains(RiskCell.geom, point), *period_conds)
+            .order_by(RiskCell.risk_value.desc(), RiskCell.id)
+            .limit(1)
+        )
+        row = self.session.execute(cell_stmt).first()
+        if row is None:
+            return None
+        cell: RiskCell = row[0]
+
+        # 2. Distance to the nearest high-risk cell, in meters.
+        dist_expr = func.ST_Distance(
+            cast(RiskCell.geom, Geography),
+            cast(point, Geography),
+        )
+        dist_stmt = (
+            select(dist_expr)
+            .where(RiskCell.risk_level == "high", *period_conds)
+            .order_by(dist_expr)
+            .limit(1)
+        )
+        nearest_m = self.session.execute(dist_stmt).scalar()
+
+        return {
+            "lon": lon,
+            "lat": lat,
+            "risk_level": cell.risk_level,
+            "risk_value": cell.risk_value,
+            "ambrosia_score": cell.ambrosia_score,
+            "no2_normalized": cell.no2_normalized,
+            "nearest_high_risk_m": float(nearest_m) if nearest_m is not None else None,
+            "model_version": cell.model_version,
+            "period_id": cell.period_id,
+        }
