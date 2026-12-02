@@ -211,7 +211,7 @@ def get_point_risk(
     """Risk level at a point, plus distance to the nearest high-risk cell in meters.
 
     Choose the time with ``period_id`` (one period) or a date range (every overlapping
-    period). Returns 404 when no risk cell contains the point.
+    period). Returns 404 when no risk cell covers the point.
     """
     validate_period_selection(period_id, start_date, end_date)
     result = repo.get_point_risk(

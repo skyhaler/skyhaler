@@ -1,6 +1,6 @@
 # skyhaler
 
-## Spatial API (issue #19)
+## Spatial API (issues #19, #20)
 
 Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoints are under
 `/api/v1`:
