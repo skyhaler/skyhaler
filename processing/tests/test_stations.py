@@ -208,6 +208,21 @@ def test_check_reports_a_missing_file(
     assert "EROARE" in capsys.readouterr().err
 
 
+def test_overall_figures_leave_out_the_season_rows(script: Any, tmp_path: Path) -> None:
+    pairs = [
+        Pair("A", "2025-07-01", 1.0e-4, 30.0),
+        Pair("B", "2025-07-01", 1.3e-4, 41.0),
+        Pair("C", "2025-07-01", 9e-5, 25.0),
+        Pair("A", "season", 1.0e-4, 30.0),
+        Pair("B", "season", 1.3e-4, 41.0),
+        Pair("C", "season", 9e-5, 25.0),
+    ]
+    script.write_results(tmp_path / "out", pairs, [], 2025)
+    summary = (tmp_path / "out" / "summary.txt").read_text(encoding="utf-8")
+    assert "fără rândul «season»): 3" in summary  # three dekad pairs, not six
+    assert "  season: n=3" in summary  # the season row is still reported on its own
+
+
 def test_write_results_creates_the_three_files(script: Any, tmp_path: Path) -> None:
     pairs = [
         Pair("A", "season", 1.0e-4, 30.0),

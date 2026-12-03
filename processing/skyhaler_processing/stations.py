@@ -139,7 +139,7 @@ def render_summary(
     lines = [
         f"Comparație NO₂ Sentinel-5P cu stațiile calitateaer.ro, {year}",
         "",
-        f"Perechi (stație, fereastră): {overall.n}",
+        f"Perechi în corelația generală (stație, decadă; fără rândul «season»): {overall.n}",
         f"Corelație Pearson: {_format(overall.pearson)}",
         f"Corelație Spearman (rang): {_format(overall.spearman)}",
         "",

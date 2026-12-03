@@ -91,6 +91,10 @@ Cloud-masked median composites, one per window in `season` (9 dekads, Jul–Sep)
 Decide `season.year` in `config.yaml` before the first export (it must match the VHR imagery year
 you validate against).
 
+With `inputs.source: assets` (the default, see "Input source" below) the scenes come from the team's
+cloud-masked mosaics instead of Cloud Score+. A window without any mosaic is still exported: all
+bands are masked and `n_obs` is 0 everywhere, so the loader can fill it from another layer.
+
 ```bash
 cd processing
 python scripts/export_s2_composites.py --dry-run             # list what would be exported, no GEE needed
@@ -122,6 +126,8 @@ Each composite has `VV` and `VH` in dB, `VH_VV` (VH - VV in dB, cross-polarisati
 - **Mask:** backscatter below `sentinel1.noise_floor_db` (-30 dB) is treated as noise / scene border.
   There is no cloud mask: radar sees through clouds.
 - **Names:** `s1_<year>_dekad_<MMDD>_<MMDD>`, in the same asset folder as the Sentinel-2 composites.
+  With `inputs.source: assets` the windows are **monthly** (`s1_<year>_month_<MMDD>_<MMDD>`, see
+  "Input source" below).
 
 ```bash
 cd processing
@@ -176,11 +182,14 @@ window, each with `NO2`, `NO2_norm` (0..1) and `n_obs` (number of valid orbits; 
 
 - **Quality:** the Earth Engine L3 collection has **no `qa_value` band**; its pixels are already
   filtered at `qa_value` >= 0.75 on ingestion. So nothing can be filtered again in Earth Engine,
-  and `sentinel5p.qa_min` above 0.75 is rejected with an error.
+  and `sentinel5p.qa_min` above 0.75 is rejected with an error. With `inputs.source: assets` the
+  filtering is whatever was done when the team's S5P assets were made (to be confirmed with the
+  author); the assets keep only orbit images with cloud fraction <= 0.3.
 - **Grid:** the native 0.01 degree graticule of the products (~1.1 km north-south, ~0.8 km
-  east-west), EPSG:4326, exported without resampling. A 100 m grid would repeat every value ~100
-  times. The area is widened by `sentinel5p.buffer_m` (10 km, on top of `aoi.buffer_m`) so cells at
-  the city edge have neighbours.
+  east-west), EPSG:4326, exported without resampling. The real TROPOMI footprint is coarser
+  (about 3.5 x 5.5 km), so neighbouring cells are not independent. A 100 m grid would repeat
+  every value ~100 times. The area is widened by `sentinel5p.buffer_m` (10 km, on top of
+  `aoi.buffer_m`) so cells at the city edge have neighbours.
 - **Normalisation:** `NO2_norm = clamp((NO2 - p_low) / (p_high - p_low), 0, 1)`, with the 5th and
   95th percentile (`sentinel5p.normalise_percentiles`) of the _season_ mean over the study area.
   Every window uses the same two numbers (stored as `no2_p_low`, `no2_p_high` on each asset), so
@@ -209,11 +218,12 @@ python scripts/compare_no2_stations.py stations.csv           # writes data/quic
 The result is `pairs.csv`, `summary.txt` (Pearson and Spearman correlation, in Romanian) and
 `scatter.svg`. A satellite column and a surface concentration measure different things, so read the
 correlation as a plausibility check on the ranking and the trend, not as a validation of the values.
+Stations outside the exported area (or on a cell without observations) are listed in the summary
+and left out of the correlation. A single station with a strong local source can dominate the
+result, so check the scatter plot and report the correlation with and without such outliers.
 
 Data: contains modified Copernicus Sentinel-5P data (ESA/KNMI), processed with Google Earth
 Engine; station data from the National Air Quality Monitoring Network (calitateaer.ro).
-
-<!-- ====== Fenti: a Sentinel-1 rész UTÁN, a PostGIS loader rész ELÉ. Lent: a Development rész ELÉ. ====== -->
 
 ## Input source: the team's assets (`inputs.source`)
 

@@ -100,7 +100,8 @@ def write_results(out_dir: Path, pairs: list[Pair], skipped: list[str], year: in
         writer = csv.writer(handle)
         writer.writerow(["station", "window", "no2_s5p_mol_m2", "no2_station_ugm3"])
         writer.writerows([p.station, p.window, f"{p.satellite:.8f}", p.ground] for p in pairs)
-    overall = summarise(pairs)
+    dekad_pairs = [p for p in pairs if p.window != SEASON_WINDOW] or pairs
+    overall = summarise(dekad_pairs)
     by_window = {
         window: summarise([p for p in pairs if p.window == window])
         for window in sorted({p.window for p in pairs})
@@ -108,7 +109,9 @@ def write_results(out_dir: Path, pairs: list[Pair], skipped: list[str], year: in
     (out_dir / "summary.txt").write_text(
         render_summary(overall, by_window, year, skipped), encoding="utf-8"
     )
-    (out_dir / "scatter.svg").write_text(render_scatter_svg(pairs, overall, year), encoding="utf-8")
+    (out_dir / "scatter.svg").write_text(
+        render_scatter_svg(dekad_pairs, overall, year), encoding="utf-8"
+    )
 
 
 def _fail(message: str) -> int:
