@@ -131,6 +131,10 @@ class Sentinel5pConfig(_Section):
     collection: str = Field(min_length=1)
     qa_min: UnitInterval
     normalise_percentiles: tuple[float, float]
+    buffer_m: float = Field(
+        ge=0.0,
+        description="extra margin around the study area (on top of aoi.buffer_m), in metres",
+    )
 
     @field_validator("normalise_percentiles")
     @classmethod
@@ -139,6 +143,16 @@ class Sentinel5pConfig(_Section):
         if not (0.0 <= low < high <= 100.0):
             raise ValueError(f"percentiles must be increasing and within [0, 100], got {value}")
         return value
+
+
+class InputsConfig(_Section):
+    source: Literal["gee", "assets"] = Field(
+        default="gee",
+        description=(
+            "gee: build composites from the public Earth Engine collections; "
+            "assets: build them from the team's monthly S1/S2 and dekad S5P assets"
+        ),
+    )
 
 
 class ExportConfig(_Section):
@@ -205,6 +219,7 @@ class Config(_Section):
     sentinel2: Sentinel2Config
     sentinel1: Sentinel1Config
     sentinel5p: Sentinel5pConfig
+    inputs: InputsConfig = InputsConfig()
     export: ExportConfig
     risk: RiskConfig
     gee: GeeCredentials = GeeCredentials()

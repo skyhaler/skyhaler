@@ -7,16 +7,16 @@ Satellite data processing for Skyhaler (Sentinel-1/2/5P via Google Earth Engine,
 `config.yaml` is the single source of truth for every non-secret processing parameter. Scripts must
 read values from it and never hard-code dates, area, thresholds or `k`.
 
-| Section | Holds |
-| --- | --- |
-| `aoi` | Study area file (`aoi/bucharest.geojson`, Municipiul București from OSM, EPSG:4326) and buffer |
-| `season` | Analysis year, season start/end (`MM-DD`) and composite windows (`dekad` or `month`) |
-| `crs` | Storage CRS (EPSG:4326) and metric CRS (EPSG:32635, UTM 35N) |
-| `grid_resolution_m` | Analysis grid cell size |
-| `sentinel2` | GEE collection, Cloud Score+ collection/band/threshold, spectral `indices` |
-| `sentinel1` / `sentinel5p` | GEE collections, QA filters, polarisations, NO2 scaling |
-| `export` | Export `destination` (`asset` or `drive`), `asset_folder`, `drive_folder`, `quicklook_dir` |
-| `risk` | Weight `k`, low/medium/high class thresholds and the DB loader `resolution_m` |
+| Section                    | Holds                                                                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------------- |
+| `aoi`                      | Study area file (`aoi/bucharest.geojson`, Municipiul București from OSM, EPSG:4326) and buffer |
+| `season`                   | Analysis year, season start/end (`MM-DD`) and composite windows (`dekad` or `month`)           |
+| `crs`                      | Storage CRS (EPSG:4326) and metric CRS (EPSG:32635, UTM 35N)                                   |
+| `grid_resolution_m`        | Analysis grid cell size                                                                        |
+| `sentinel2`                | GEE collection, Cloud Score+ collection/band/threshold, spectral `indices`                     |
+| `sentinel1` / `sentinel5p` | GEE collections, QA filters, polarisations, NO2 scaling                                        |
+| `export`                   | Export `destination` (`asset` or `drive`), `asset_folder`, `drive_folder`, `quicklook_dir`     |
+| `risk`                     | Weight `k`, low/medium/high class thresholds and the DB loader `resolution_m`                  |
 
 Secrets and per-person values come from environment variables (or the repo-root `.env`, see
 `.env.example`), never from `config.yaml`:
@@ -91,6 +91,10 @@ Cloud-masked median composites, one per window in `season` (9 dekads, Jul–Sep)
 Decide `season.year` in `config.yaml` before the first export (it must match the VHR imagery year
 you validate against).
 
+With `inputs.source: assets` (the default, see "Input source" below) the scenes come from the team's
+cloud-masked mosaics instead of Cloud Score+. A window without any mosaic is still exported: all
+bands are masked and `n_obs` is 0 everywhere, so the loader can fill it from another layer.
+
 ```bash
 cd processing
 python scripts/export_s2_composites.py --dry-run             # list what would be exported, no GEE needed
@@ -122,6 +126,8 @@ Each composite has `VV` and `VH` in dB, `VH_VV` (VH - VV in dB, cross-polarisati
 - **Mask:** backscatter below `sentinel1.noise_floor_db` (-30 dB) is treated as noise / scene border.
   There is no cloud mask: radar sees through clouds.
 - **Names:** `s1_<year>_dekad_<MMDD>_<MMDD>`, in the same asset folder as the Sentinel-2 composites.
+  With `inputs.source: assets` the windows are **monthly** (`s1_<year>_month_<MMDD>_<MMDD>`, see
+  "Input source" below).
 
 ```bash
 cd processing
@@ -168,3 +174,77 @@ pytest -v
 ```
 
 AOI boundary: © OpenStreetMap contributors, ODbL 1.0.
+
+## Sentinel-5P NO2 (task #11)
+
+Tropospheric NO2 column (mol/m2) from TROPOMI: one mean over the whole season plus one mean per
+window, each with `NO2`, `NO2_norm` (0..1) and `n_obs` (number of valid orbits; 0 = gap).
+
+- **Quality:** the Earth Engine L3 collection has **no `qa_value` band**; its pixels are already
+  filtered at `qa_value` >= 0.75 on ingestion. So nothing can be filtered again in Earth Engine,
+  and `sentinel5p.qa_min` above 0.75 is rejected with an error. With `inputs.source: assets` the
+  filtering is whatever was done when the team's S5P assets were made (to be confirmed with the
+  author); the assets keep only orbit images with cloud fraction <= 0.3.
+- **Grid:** the native 0.01 degree graticule of the products (~1.1 km north-south, ~0.8 km
+  east-west), EPSG:4326, exported without resampling. The real TROPOMI footprint is coarser
+  (about 3.5 x 5.5 km), so neighbouring cells are not independent. A 100 m grid would repeat
+  every value ~100 times. The area is widened by `sentinel5p.buffer_m` (10 km, on top of
+  `aoi.buffer_m`) so cells at the city edge have neighbours.
+- **Normalisation:** `NO2_norm = clamp((NO2 - p_low) / (p_high - p_low), 0, 1)`, with the 5th and
+  95th percentile (`sentinel5p.normalise_percentiles`) of the _season_ mean over the study area.
+  Every window uses the same two numbers (stored as `no2_p_low`, `no2_p_high` on each asset), so
+  the dekads stay comparable. A dekad without a valid orbit stays a gap; the loader fills it from
+  the season layer.
+- **Names:** `s5p_<year>_season_<MMDD>_<MMDD>` and `s5p_<year>_dekad_<MMDD>_<MMDD>`, in the same
+  asset folder as the Sentinel-1/2 composites.
+
+```bash
+cd processing
+python scripts/export_s5p_composites.py --dry-run                  # the 10 layers, no GEE needed
+python scripts/export_s5p_composites.py --period 2025-07-01 --wait  # season + first dekad as a test
+python scripts/quicklook_s5p.py                                    # previews + index_s5p.html
+python scripts/export_s5p_composites.py --wait                     # all layers (existing skipped)
+```
+
+**Station comparison (calitateaer.ro).** Prepare `stations.csv` from the station data
+(`station,lat,lon,window,no2_ugm3`; `window` is `season` or the start date of a dekad; take the
+coordinates from the station pages, do not guess them), then:
+
+```bash
+python scripts/compare_no2_stations.py stations.csv --check   # validate the CSV, no GEE needed
+python scripts/compare_no2_stations.py stations.csv           # writes data/quicklook/no2_stations/
+```
+
+The result is `pairs.csv`, `summary.txt` (Pearson and Spearman correlation, in Romanian) and
+`scatter.svg`. A satellite column and a surface concentration measure different things, so read the
+correlation as a plausibility check on the ranking and the trend, not as a validation of the values.
+Stations outside the exported area (or on a cell without observations) are listed in the summary
+and left out of the correlation. A single station with a strong local source can dominate the
+result, so check the scatter plot and report the correlation with and without such outliers.
+
+Data: contains modified Copernicus Sentinel-5P data (ESA/KNMI), processed with Google Earth
+Engine; station data from the National Air Quality Monitoring Network (calitateaer.ro).
+
+## Input source: the team's assets (`inputs.source`)
+
+`config.yaml` selects where the composites are built from:
+
+- `inputs.source: gee`: the public Earth Engine collections (Sentinel-2 SR + Cloud Score+,
+  `COPERNICUS/S1_GRD`, `COPERNICUS/S5P/OFFL/L3_NO2`), any year.
+- `inputs.source: assets` (the default in `config.yaml`): the team's own exports in the GEE project,
+  for May-September of **2023-2025** (2026 has no monthly Sentinel-2 collections). The export
+  scripts and quicklooks keep the same output names and bands, so later steps do not change.
+
+| Layer       | Asset                                                                                                 | How it is used                                                                                                                    |
+| ----------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Sentinel-2  | `S2_Bucuresti_<luna>_<an>`: cloud-masked mosaic per date, B2..B12 (0..10000)                          | median per dekad (`s2_<year>_dekad_*`), indices and `n_obs` as before                                                             |
+| Sentinel-1  | `S1_Bucuresti_<ASC\|DESC>_lunar`: monthly composite, bands `VV_dB, VH_dB, VHVV_dB, RVI, VH_std_dB, n` | **monthly** windows (`s1_<year>_month_*`) with `VV, VH, VH_VV, n_obs`; pass from `sentinel1.orbit_pass` (`BOTH` averages the two) |
+| Sentinel-5P | `S5P_NO2_Bucuresti_<an>`: images `D1..D9` and `sezon`, bands `NO2`, `n_obs`                           | same 10 layers as before, `NO2_norm` computed from the `sezon` image, native 0.01° grid                                           |
+
+Why Sentinel-1 is monthly: one orbit pass revisits every 12 days, so a dekad often holds 0 or 1
+scene. Notes: the descending composites mix relative orbits 109 and 7 (slightly different incidence
+angles); the 10 m Sentinel-5P assets are resampled from ~1 km cells, so the export samples them back
+on the native graticule; the Sentinel-5P assets also keep only orbit images with cloud fraction <= 0.3 (stricter than
+`gee`); the cloud mask of the Sentinel-2 assets was applied when they were made
+(see `clear_pct` on each image). Other years: change `season.year`, nothing is re-exported from raw
+data. The year must match the VHR imagery.

@@ -88,6 +88,15 @@ def grid_from_lonlat(crs: str, geojson: dict, res: float) -> Grid:
     return snap_grid(crs, min(xs), min(ys), max(xs), max(ys), res)
 
 
+def grid_from_degrees(geojson: dict, res_deg: float) -> Grid:
+    points = _positions(geojson["coordinates"])
+    xs = [point[0] for point in points]
+    ys = [point[1] for point in points]
+    grid = snap_grid("EPSG:4326", min(xs), min(ys), max(xs), max(ys), res_deg)
+    transform = [round(value, 10) for value in grid.transform]
+    return Grid(crs=grid.crs, transform=transform, width=grid.width, height=grid.height)
+
+
 def analysis_grid(ee: Any, config: Config, aoi: Any) -> Grid:
     return grid_from_lonlat(config.crs.metric, aoi.getInfo(), config.grid_resolution_m)
 

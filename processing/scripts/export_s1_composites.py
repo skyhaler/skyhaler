@@ -12,12 +12,23 @@ SOURCE_CREDIT = (
 )
 
 
+def _windows(config: Config) -> str:
+    return "month" if config.inputs.source == "assets" else config.season.composite
+
+
 def _details(config: Config) -> list[str]:
     s1 = config.sentinel1
-    return [
-        f"Mod {s1.instrument_mode}, orbită {s1.orbit_pass}, prag zgomot {s1.noise_floor_db:g} dB.",
-        f"Benzi: {', '.join(output_bands(s1.polarisations))}.",
-    ]
+    if config.inputs.source == "assets":
+        origin = (
+            "Sursa: asset-urile echipei S1_Bucuresti_<ASC|DESC>_lunar (compozite lunare), "
+            f"orbită {s1.orbit_pass}."
+        )
+    else:
+        origin = (
+            f"Mod {s1.instrument_mode}, orbită {s1.orbit_pass}, "
+            f"prag zgomot {s1.noise_floor_db:g} dB."
+        )
+    return [origin, f"Benzi: {', '.join(output_bands(s1.polarisations))}."]
 
 
 LAYER = Layer(
@@ -26,6 +37,7 @@ LAYER = Layer(
     plan=planned_exports,
     build=build_composite,
     details=_details,
+    windows=_windows,
 )
 
 
