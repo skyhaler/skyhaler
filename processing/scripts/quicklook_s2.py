@@ -33,8 +33,13 @@ NDVI_PALETTE = ["#a50026", "#f46d43", "#fee08b", "#a6d96a", "#1a9850", "#006837"
 OBS_PALETTE = ["#d73027", "#fee08b", "#1a9850"]
 SOURCE_CREDIT = (
     "Sursa datelor: Copernicus Sentinel-2 (ESA), prin Google Earth Engine. "
-    "Conține date Copernicus Sentinel modificate ({year}). Mască de nori: Cloud Score+ (Google)."
+    "Conține date Copernicus Sentinel modificate ({year})."
 )
+CLOUD_SCORE_CREDIT = " Mască de nori: Cloud Score+ (Google)."
+
+
+def _cloud_threshold(config: Any) -> float | None:
+    return None if config.inputs.source == "assets" else config.sentinel2.cloud_score_threshold
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -43,7 +48,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def render_html(rows: list[dict[str, Any]], year: int, threshold: float) -> str:
+def render_html(rows: list[dict[str, Any]], year: int, threshold: float | None) -> str:
     body = []
     for row in rows:
         previews = "".join(
@@ -58,7 +63,13 @@ def render_html(rows: list[dict[str, Any]], year: int, threshold: float) -> str:
             f"Fără observații valide: {row['gap_fraction'] * 100:.1f}%<br>"
             f"Observații valide (medie): {row['mean_obs']:.1f}</td>{previews}</tr>"
         )
-    credit = html.escape(SOURCE_CREDIT.format(year=year))
+    credit = SOURCE_CREDIT.format(year=year) + (CLOUD_SCORE_CREDIT if threshold is not None else "")
+    credit = html.escape(credit)
+    mask_note = (
+        f"Mască de nori Cloud Score+ cu prag {threshold}."
+        if threshold is not None
+        else "Mască de nori din asset-urile echipei (aplicată la export, vezi clear_pct)."
+    )
     return f"""<!doctype html>
 <html lang="ro">
 <head>
@@ -73,7 +84,7 @@ img {{ width: 340px; background: #e8e8e8; }}
 </head>
 <body>
 <h1>Compozite Sentinel-2 {year}: verificare vizuală a norilor</h1>
-<p>Mască de nori Cloud Score+ cu prag {threshold}. Căutați în imaginea în culori reale zone
+<p>{mask_note} Căutați în imaginea în culori reale zone
 luminoase cu margini drepte (nori ratați) sau umbre întunecate, găuri în NDVI și zone roșii în
 harta observațiilor (nicio observație validă în fereastră).</p>
 <table>
@@ -169,11 +180,12 @@ def main(argv: list[str] | None = None) -> int:
 
     index = out_dir / "index.html"
     index.write_text(
-        render_html(rows, config.season.year, config.sentinel2.cloud_score_threshold),
+        render_html(rows, config.season.year, _cloud_threshold(config)),
         encoding="utf-8",
     )
     print(f"Gata. Deschide în browser: {index}")
-    print(SOURCE_CREDIT.format(year=config.season.year))
+    threshold = _cloud_threshold(config)
+    print(SOURCE_CREDIT.format(year=config.season.year) + (CLOUD_SCORE_CREDIT if threshold else ""))
     return 0
 
 

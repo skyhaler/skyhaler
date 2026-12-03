@@ -5,10 +5,11 @@ from unittest.mock import MagicMock
 
 import pytest
 import yaml
+from conftest import config_raw
 from pydantic import ValidationError
 
 from skyhaler_processing import sentinel1
-from skyhaler_processing.config import DEFAULT_CONFIG_PATH, Config, load_config
+from skyhaler_processing.config import Config, load_config
 
 
 @pytest.fixture
@@ -17,7 +18,7 @@ def config() -> Config:
 
 
 def _with_s1(tmp_path: Path, **changes: Any) -> Config:
-    raw = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    raw = config_raw()
     raw["sentinel1"].update(changes)
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(raw), encoding="utf-8")

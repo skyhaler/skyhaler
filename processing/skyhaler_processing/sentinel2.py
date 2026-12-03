@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
+from skyhaler_processing import team_assets
 from skyhaler_processing.config import Config
 from skyhaler_processing.grid import (  # noqa: F401  (re-exported for backward compatibility)
     MAX_PIXELS,
@@ -44,6 +45,8 @@ def composite_name(start: date, end: date, composite: str) -> str:
 
 
 def planned_exports(config: Config) -> list[tuple[date, date, str]]:
+    if team_assets.use_assets(config):
+        team_assets.check_season(config)
     return [
         (start, end, composite_name(start, end, config.season.composite))
         for start, end in config.periods()
@@ -92,7 +95,19 @@ def add_indices(image: Any, names: list[str]) -> Any:
 
 
 def build_composite(ee: Any, config: Config, aoi: Any, start: date, end: date) -> Any:
-    masked = cloud_masked_collection(ee, config, aoi, start, end)
+    if team_assets.use_assets(config):
+        masked = team_assets.s2_scenes(ee, config, start, end)  # already cloud-masked
+        scene_count = masked.size()
+        masked = team_assets.pad_empty(ee, masked, REFLECTANCE_BANDS)  # windows can be empty
+        origin = {"source": "assets"}
+    else:
+        masked = cloud_masked_collection(ee, config, aoi, start, end)
+        scene_count = masked.size()
+        origin = {
+            "source": "gee",
+            "cloud_score_band": config.sentinel2.cloud_score_band,
+            "cloud_score_threshold": config.sentinel2.cloud_score_threshold,
+        }
     reflectance = masked.select(REFLECTANCE_BANDS).median().divide(SR_SCALE)
     observations = masked.select("B4").count().unmask(0).rename(OBSERVATION_BAND)
 
@@ -106,9 +121,8 @@ def build_composite(ee: Any, config: Config, aoi: Any, start: date, end: date) -
                 "period_start": start.isoformat(),
                 "period_end": end.isoformat(),
                 "composite": config.season.composite,
-                "cloud_score_band": config.sentinel2.cloud_score_band,
-                "cloud_score_threshold": config.sentinel2.cloud_score_threshold,
-                "n_scenes": masked.size(),
+                **origin,
+                "n_scenes": scene_count,
             }
         )
     )
