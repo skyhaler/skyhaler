@@ -206,6 +206,7 @@ def get_point_risk(
     end_date: Optional[date] = Query(
         None, description="Periods overlapping this end date (may return several periods)"
     ),
+    model_version: Optional[str] = Query(None, description="Filter by model version"),
     repo: RiskRepository = Depends(get_repository),
 ):
     """Risk level at a point, plus distance to the nearest high-risk cell in meters.
@@ -220,6 +221,7 @@ def get_point_risk(
         period_id=period_id,
         start_date=start_date,
         end_date=end_date,
+        model_version=model_version,
     )
     if result is None:
         raise HTTPException(status_code=404, detail="no risk cell at this point")

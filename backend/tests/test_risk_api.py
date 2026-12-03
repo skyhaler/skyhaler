@@ -294,7 +294,19 @@ def test_point_endpoint_passes_period_id_to_repository(
         "period_id": 7,
         "start_date": None,
         "end_date": None,
+        "model_version": None,
     }
+
+
+def test_point_endpoint_passes_model_version_to_repository(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    fake_repo.point_risk = POINT_RISK
+    response = client.get(
+        "/api/v1/risk/point", params={**POINT_PARAMS, "period_id": 7, "model_version": "v2"}
+    )
+    assert response.status_code == 200
+    assert fake_repo.calls["point"]["model_version"] == "v2"
 
 
 def test_point_endpoint_passes_date_range_to_repository(
@@ -316,6 +328,7 @@ def test_point_endpoint_passes_date_range_to_repository(
         "period_id": None,
         "start_date": date(2025, 7, 1),
         "end_date": date(2025, 7, 31),
+        "model_version": None,
     }
 
 
