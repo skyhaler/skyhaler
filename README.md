@@ -11,7 +11,7 @@ Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoi
 | `GET /risk/layers` | Available layers (`risk`, `no2`) |
 | `GET /risk?minx=&miny=&maxx=&maxy=&period_id=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, highest `risk_value` first |
 | `GET /risk/no2?minx=&miny=&maxx=&maxy=&period_id=&limit=` | NO₂ cells as GeoJSON `FeatureCollection`, highest `no2_mol_m2` first |
-| `GET /risk/point?lon=&lat=&period_id=` | Risk at a point: level, value, scores and distance to the nearest high-risk cell |
+| `GET /risk/point?lon=&lat=&period_id=&model_version=` | Risk at a point: level, value, scores and distance to the nearest high-risk cell |
 
 `minx`/`miny`/`maxx`/`maxy` are required and define the bounding box. Spatial filtering uses
 PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with `ST_AsGeoJSON`.
@@ -24,10 +24,15 @@ returned `period_id`). Map views should pass `period_id` so the period is explic
 same period rules as `/risk` (`period_id` or a date range, one of them required). Two cases are
 normal and return no error: a point that no cell covers returns `404` (`no risk cell at this
 point`), and `nearest_high_risk_m` is `null` when the selected period has no high-risk cell.
-`ST_Intersects` is used rather than `ST_Contains`, so a point exactly on an edge between two
-cells resolves to the higher-risk neighbour instead of 404. The distance query takes KNN
-candidates from the geometry GiST index and computes the exact geography distance only for
-those, so it does not scan and sort every high-risk cell.
+`nearest_high_risk_m = 0` means the point is inside a high-risk cell, so the frontend should show
+"you are in a high-risk zone" rather than "0 m to a risk zone". `ST_Intersects` is used rather
+than `ST_Contains`, so a point exactly on an edge between two cells resolves to the higher-risk
+neighbour instead of 404. The distance query takes KNN candidates from the geometry GiST index,
+then uses the tightest exact candidate distance as an upper bound and a `ST_DWithin` query to
+collect every cell that could be closer, so it does not scan and sort every high-risk cell.
+`model_version` filters the covering cell; the distance is always measured within the returned
+cell's model version, so `risk_level`, `model_version` and `nearest_high_risk_m` describe the
+same model run.
 
 **Choosing the time.** `period_id` selects exactly one period and is what the map should use.
 Alternatively, `start_date`/`end_date` select every period overlapping the range, so one range can
