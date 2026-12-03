@@ -18,6 +18,9 @@ crs:
 
 grid_resolution_m: 10 # Analysis grid cell size in metres (native Sentinel-2 10 m bands)
 
+inputs:
+  source: assets # gee = public Earth Engine collections; assets = the team's monthly S1/S2 and dekad S5P assets (2023-2025, May-Sep)
+
 sentinel2:
   collection: "COPERNICUS/S2_SR_HARMONIZED" # Surface reflectance, harmonised across processing baselines
   cloud_score_collection: "GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED" # Cloud Score+ (per-pixel clear-sky quality)
@@ -36,6 +39,7 @@ sentinel5p:
   collection: "COPERNICUS/S5P/OFFL/L3_NO2" # TROPOMI offline NO2 (L3)
   qa_min: 0.75 # Minimum qa_value for a valid NO2 pixel
   normalise_percentiles: [5, 95] # Low/high percentiles used to scale NO2 to 0..1
+  buffer_m: 10000 # Extra margin around the AOI (on top of aoi.buffer_m): the pixels are ~1.1 km, so edge cells need neighbours
 
 export:
   destination: asset # asset = shared Earth Engine assets in the team project; drive = your own Google Drive

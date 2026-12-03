@@ -18,6 +18,7 @@ from skyhaler_processing.config import (
 )
 from skyhaler_processing.gee import aoi_geometry, explain_error, initialise
 from skyhaler_processing.grid import (
+    Grid,
     analysis_grid,
     asset_exists,
     asset_id,
@@ -31,13 +32,34 @@ TASKS_URL = "https://code.earthengine.google.com/tasks"
 Plan = list[tuple[date, date, str]]
 
 
+def _no_margin(config: Config) -> float:
+    return 0.0
+
+
+def _analysis_grid_label(config: Config) -> str:
+    return f"{config.grid_resolution_m:g} m"
+
+
+def _analysis_grid(ee: Any, config: Config, region: Any) -> Grid:
+    return analysis_grid(ee, config, region)
+
+
+def _season_windows(config: Config) -> str:
+    return config.season.composite
+
+
 @dataclass(frozen=True)
 class Layer:
     description: str  # argparse description (Romanian)
-    credit: str  # data credit line printed after the export starts
+    credit: str | Callable[[Config], str]  # credit line printed after the export starts
     plan: Callable[[Config], Plan]  # (start, end, name) per window
-    build: Callable[[Any, Config, Any, date, date], Any]  # (ee, config, aoi, start, end) -> image
+    build: Callable[[Any, Config, Any, date, date], Any]  # (ee, config, region, start, end) -> img
     details: Callable[[Config], list[str]]  # layer-specific header lines
+    # Optional hooks; the defaults give the 10 m analysis grid over the study area (S1, S2).
+    margin_m: Callable[[Config], float] = _no_margin  # extra margin around the study area
+    grid: Callable[[Any, Config, Any], Grid] = _analysis_grid  # (ee, config, region) -> Grid
+    grid_label: Callable[[Config], str] = _analysis_grid_label  # shown in the header
+    windows: Callable[[Config], str] = _season_windows  # kind of window shown in the header
 
 
 def parse_args(description: str, argv: list[str] | None = None) -> argparse.Namespace:
@@ -67,15 +89,23 @@ def fail(message: str) -> int:
     return 1
 
 
-def describe(config: Config, plan: Plan, details: list[str]) -> None:
+def describe(
+    config: Config,
+    plan: Plan,
+    details: list[str],
+    grid_label: str | None = None,
+    windows: str | None = None,
+) -> None:
     if config.export.destination == "asset":
         target = f"asset Earth Engine (…/assets/{config.export.asset_folder}/)"
     else:
         target = f"Google Drive (folder '{config.export.drive_folder}')"
-    print(f"Anul {config.season.year}, {len(plan)} ferestre ({config.season.composite}).")
+    print(
+        f"Anul {config.season.year}, {len(plan)} ferestre ({windows or config.season.composite})."
+    )
     for line in details:
         print(line)
-    print(f"Grilă: {config.grid_resolution_m:g} m.")
+    print(f"Grilă: {grid_label or _analysis_grid_label(config)}.")
     print(f"Destinație: {target}.")
     for start, end, name in plan:
         print(f"  {name}  ({start} – {end})")
@@ -105,7 +135,7 @@ def run(layer: Layer, argv: list[str] | None = None) -> int:
     except ValueError as exc:
         return fail(str(exc))
 
-    describe(config, plan, layer.details(config))
+    describe(config, plan, layer.details(config), layer.grid_label(config), layer.windows(config))
     if args.dry_run:
         print("Dry-run: nu s-a exportat nimic.")
         return 0
@@ -130,8 +160,11 @@ def run(layer: Layer, argv: list[str] | None = None) -> int:
     tasks: dict[str, Any] = {}
     try:
         print(f"Autentificare: {initialise(ee, gee)}.")
-        aoi = aoi_geometry(ee, config)
-        grid = analysis_grid(ee, config, aoi)
+        region = aoi_geometry(ee, config)
+        margin = layer.margin_m(config)
+        if margin > 0:
+            region = region.buffer(margin)
+        grid = layer.grid(ee, config, region)
         print(
             f"Grilă de export: {grid.width} × {grid.height} celule, origine {grid.transform[2]:g}, "
             f"{grid.transform[5]:g} ({grid.crs})."
@@ -148,14 +181,14 @@ def run(layer: Layer, argv: list[str] | None = None) -> int:
                         print(f"Sar peste {name}: există deja (folosește --overwrite).")
                         continue
                     ee.data.deleteAsset(target)
-            image = layer.build(ee, config, aoi, start, end)
-            tasks[name] = start_export(ee, config, image, name, aoi, grid)
+            image = layer.build(ee, config, region, start, end)
+            tasks[name] = start_export(ee, config, image, name, region, grid)
             print(f"Pornit: {name}")
     except Exception as exc:  # noqa: BLE001 - EE and google-auth raise many exception types
         return fail(explain_error(str(exc), gee.project))
 
     print(f"{len(tasks)} exporturi pornite. Urmărește-le la {TASKS_URL}")
-    print(layer.credit)
+    print(layer.credit(config) if callable(layer.credit) else layer.credit)
     if args.wait and tasks:
         return 0 if wait_for(tasks, args.poll_seconds) else 1
     return 0
