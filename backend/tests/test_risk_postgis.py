@@ -45,6 +45,10 @@ def _geom(wkt: str) -> str:
     return f"ST_GeomFromText('{wkt}', 4326)"
 
 
+def _box(minx: float, miny: float, maxx: float, maxy: float) -> str:
+    return f"POLYGON(({minx} {miny}, {maxx} {miny}, {maxx} {maxy}, {minx} {maxy}, {minx} {miny}))"
+
+
 @pytest.fixture
 def seeded_db():
     url = DATABASE_URL.replace("+psycopg2", "")
@@ -272,3 +276,212 @@ def test_risk_date_range_can_return_several_periods(seeded_db: int, second_perio
     both = query("2025-07-01", "2025-08-31")
     assert both["count"] == 2
     assert {f["properties"]["period_id"] for f in both["features"]} == {seeded_db, second_period}
+
+
+def test_point_from_postgis(seeded_db: int) -> None:
+    """Point inside the seeded high-risk cell returns its fields; nearest is itself (0 m)."""
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.05, "lat": 44.45, "period_id": seeded_db},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["lon"] == 26.05
+    assert data["lat"] == 44.45
+    assert data["risk_level"] == "high"
+    assert data["risk_value"] == pytest.approx(0.875)
+    assert data["ambrosia_score"] == pytest.approx(0.7)
+    assert data["no2_normalized"] == pytest.approx(0.5)
+    assert data["model_version"] == "v2"
+    assert data["period_id"] == seeded_db
+    assert data["nearest_high_risk_m"] == pytest.approx(0.0, abs=1.0)
+
+
+def test_point_in_low_risk_cell_has_distance_to_high_risk(seeded_db: int) -> None:
+    """Point in the low-risk cell: fields from that cell, distance to nearest high > 0."""
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.25, "lat": 44.45, "period_id": seeded_db},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["risk_level"] == "low"
+    assert data["risk_value"] == pytest.approx(0.2)
+    assert data["nearest_high_risk_m"] is not None
+    assert data["nearest_high_risk_m"] > 0
+    # ~0.15 degrees longitude at Bucharest latitude ≈ 12 km
+    assert 5000 < data["nearest_high_risk_m"] < 20000
+
+
+def test_point_outside_all_cells_is_404(seeded_db: int) -> None:
+    """Point with no covering cell returns 404."""
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.5, "lat": 44.6, "period_id": seeded_db},
+    )
+    assert response.status_code == 404
+
+
+def test_point_period_id_and_dates_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.05, "lat": 44.45, "period_id": seeded_db, "start_date": "2025-07-01"},
+    )
+    assert response.status_code == 422
+    assert "mutually exclusive" in response.json()["detail"]
+
+
+def test_point_no_period_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get("/api/v1/risk/point", params={"lon": 26.05, "lat": 44.45})
+    assert response.status_code == 422
+    assert "choose a period" in response.json()["detail"]
+
+
+def test_point_inverted_date_range_is_422(seeded_db: int) -> None:
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.05, "lat": 44.45, "start_date": "2025-08-01", "end_date": "2025-07-01"},
+    )
+    assert response.status_code == 422
+
+
+def test_point_date_range_scopes_nearest_high_to_matching_periods(
+    seeded_db: int, second_period: int
+) -> None:
+    """August has only a 'medium' cell, so no high-risk cell exists in that date range.
+
+    A cross join with the periods table would see July's high cell and return 0 m.
+    """
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.05, "lat": 44.45, "start_date": "2025-08-01", "end_date": "2025-08-31"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["risk_level"] == "medium"
+    assert data["nearest_high_risk_m"] is None
+
+
+def test_point_on_cell_edge_is_found(seeded_db: int) -> None:
+    """A point exactly on the cell boundary must resolve, not 404."""
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.1, "lat": 44.45, "period_id": seeded_db},
+    )
+    assert response.status_code == 200
+    assert response.json()["risk_level"] == "high"
+
+
+def test_point_nearest_high_is_in_same_period_as_cell(seeded_db: int, second_period: int) -> None:
+    """Date range spans July and August; the distance must come from the cell's period.
+
+    At the far cell, August's 'medium' cell wins on risk_value and August has no
+    high-risk cell, so the distance must be None. Searching every matching period would
+    wrongly find July's high-risk cell (~12 km away).
+    """
+    url = DATABASE_URL.replace("+psycopg2", "")
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO risk_cells "
+                "(geom, period_id, ambrosia_score, no2_normalized, "
+                "risk_value, risk_level, model_version) VALUES "
+                f"({_geom(FAR_POLYGON)}, {second_period}, 0.5, NULL, 0.5, 'medium', 'v2');"
+            )
+        conn.commit()
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point",
+        params={"lon": 26.25, "lat": 44.45, "start_date": "2025-07-01", "end_date": "2025-08-31"},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["period_id"] == second_period
+    assert data["risk_level"] == "medium"
+    assert data["nearest_high_risk_m"] is None
+
+
+def test_point_nearest_high_is_measured_in_meters_not_degrees(seeded_db: int) -> None:
+    """At ~44.5 N a degree of longitude is ~71% of a degree of latitude.
+
+    Ten high cells sit ~1.20 km north (0.0108 deg), one sits ~1.00 km east (0.0126 deg).
+    Candidates ordered by degrees are all north cells, so a degree-ordered KNN alone
+    reports ~1.2 km instead of ~1.0 km.
+    """
+    lon, lat = 27.0, 44.45
+    cells = [(_box(lon - 0.001, lat - 0.001, lon + 0.001, lat + 0.001), 0.1, "low")]
+    cells.append((_box(lon + 0.0126, lat - 0.001, lon + 0.0136, lat + 0.001), 0.9, "high"))
+    for i in range(10):
+        x0 = round(lon + i * 0.0006, 6)
+        cells.append(
+            (
+                _box(x0, round(lat + 0.0108, 6), round(x0 + 0.0005, 6), round(lat + 0.0113, 6)),
+                0.9,
+                "high",
+            )
+        )
+    values = ", ".join(
+        f"({_geom(wkt)}, {seeded_db}, 0.5, NULL, {risk}, '{level}', 'v2')"
+        for wkt, risk, level in cells
+    )
+    url = DATABASE_URL.replace("+psycopg2", "")
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO risk_cells "
+                "(geom, period_id, ambrosia_score, no2_normalized, "
+                "risk_value, risk_level, model_version) VALUES " + values + ";"
+            )
+        conn.commit()
+    client = TestClient(app)
+    response = client.get(
+        "/api/v1/risk/point", params={"lon": lon, "lat": lat, "period_id": seeded_db}
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["risk_level"] == "low"
+    # East cell ~1003 m; degree order alone would report ~1200 m.
+    assert 900 < data["nearest_high_risk_m"] < 1100
+
+
+def test_point_model_version_scopes_cell_and_distance(seeded_db: int) -> None:
+    """Two model versions on the same geometry must not be mixed."""
+    url = DATABASE_URL.replace("+psycopg2", "")
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO model_runs (version, params, k, metrics) "
+                "VALUES ('v3', '{}'::jsonb, 0.5, '{}'::jsonb);"
+            )
+            cur.execute(
+                "INSERT INTO risk_cells "
+                "(geom, period_id, ambrosia_score, no2_normalized, "
+                "risk_value, risk_level, model_version) VALUES "
+                f"({_geom(CELL_POLYGON)}, {seeded_db}, 0.9, NULL, 0.9, 'medium', 'v3');"
+            )
+        conn.commit()
+    client = TestClient(app)
+    params = {"lon": 26.05, "lat": 44.45, "period_id": seeded_db}
+
+    v2 = client.get("/api/v1/risk/point", params={**params, "model_version": "v2"}).json()
+    assert v2["model_version"] == "v2"
+    assert v2["risk_level"] == "high"
+    assert v2["nearest_high_risk_m"] == pytest.approx(0.0, abs=1.0)
+
+    v3 = client.get("/api/v1/risk/point", params={**params, "model_version": "v3"}).json()
+    assert v3["model_version"] == "v3"
+    assert v3["risk_level"] == "medium"
+    assert v3["nearest_high_risk_m"] is None  # v3 has no high cell; v2's must not leak in
+
+    # No filter: the highest-risk cell wins (v3, 0.9 > 0.875) and the distance is scoped to v3.
+    default = client.get("/api/v1/risk/point", params=params).json()
+    assert default["model_version"] == "v3"
+    assert default["nearest_high_risk_m"] is None

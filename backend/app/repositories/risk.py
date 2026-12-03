@@ -1,14 +1,35 @@
 import json
+import math
 from datetime import date
 from typing import Any, Optional
 
-from geoalchemy2.functions import ST_AsGeoJSON, ST_Intersects, ST_MakeEnvelope
-from sqlalchemy import and_, select
+from geoalchemy2 import Geography
+from geoalchemy2.functions import (
+    ST_AsGeoJSON,
+    ST_DWithin,
+    ST_Intersects,
+    ST_MakeEnvelope,
+    ST_MakePoint,
+    ST_SetSRID,
+)
+from sqlalchemy import and_, cast, func, select
 from sqlalchemy.orm import Session
 
 from app.models import No2Cell, Period, RiskCell
 
 BBox = tuple[float, float, float, float]
+
+# KNN candidates taken from the geometry GiST index before computing exact meters.
+# More than one because planar degree order and true metric order can differ on near-ties.
+NEAREST_CANDIDATES = 10
+
+# Meters per degree of latitude (lower bound) and of longitude at the equator. Longitude
+# degrees shrink by cos(lat); the search radius uses the smaller meters-per-degree so a
+# radius in degrees always covers the requested radius in meters.
+METERS_PER_DEGREE_LAT_MIN = 110_574.0
+METERS_PER_DEGREE_LON_EQUATOR = 111_320.0
+# Covers the variation of cos(lat) across the search area (valid up to several hundred km).
+RADIUS_MARGIN = 1.1
 
 
 class RiskRepository:
@@ -152,3 +173,97 @@ class RiskRepository:
             for cell, geometry_json in rows
         ]
         return features, truncated
+
+    def get_point_risk(
+        self,
+        lon: float,
+        lat: float,
+        period_id: Optional[int] = None,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
+        model_version: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Return the risk cell at (lon, lat) plus distance to the nearest high-risk cell.
+
+        Returns ``None`` when no cell covers the point. Distance is in meters (geography,
+        WGS 84 spheroid) and is measured within the covering cell's period and model
+        version; ``nearest_high_risk_m`` is None if that scope has no high-risk cell.
+        """
+        point = ST_SetSRID(ST_MakePoint(lon, lat), 4326)
+        conditions = self._period_conditions(RiskCell.period_id, period_id, start_date, end_date)
+        if model_version is not None:
+            conditions.append(RiskCell.model_version == model_version)
+
+        # 1. Cell covering the point. ST_Intersects (not ST_Contains) so a point exactly on
+        # a shared edge still resolves; the highest-risk neighbour wins.
+        cell_stmt = (
+            select(RiskCell)
+            .join(Period, RiskCell.period_id == Period.id)
+            .where(ST_Intersects(RiskCell.geom, point), *conditions)
+            .order_by(RiskCell.risk_value.desc(), RiskCell.id)
+            .limit(1)
+        )
+        row = self.session.execute(cell_stmt).first()
+        if row is None:
+            return None
+        cell: RiskCell = row[0]
+
+        nearest_m = self._nearest_high_risk_m(point, lat, cell)
+
+        return {
+            "lon": lon,
+            "lat": lat,
+            "risk_level": cell.risk_level,
+            "risk_value": cell.risk_value,
+            "ambrosia_score": cell.ambrosia_score,
+            "no2_normalized": cell.no2_normalized,
+            "nearest_high_risk_m": nearest_m,
+            "model_version": cell.model_version,
+            "period_id": cell.period_id,
+        }
+
+    def _nearest_high_risk_m(self, point: Any, lat: float, cell: RiskCell) -> Optional[float]:
+        """Exact distance in meters to the nearest high-risk cell in the cell's period+model.
+
+        The GiST index orders by planar *degree* distance, which is not metric order: at
+        ~44.5 N a degree of longitude is ~71% of a degree of latitude. So the KNN result is
+        used only to get an upper bound, then ST_DWithin (also index-aware) collects every
+        cell that could be closer, and the exact geography distance picks the minimum.
+        """
+        scope = [
+            RiskCell.risk_level == "high",
+            RiskCell.period_id == cell.period_id,
+            RiskCell.model_version == cell.model_version,
+        ]
+
+        def meters(geom: Any) -> Any:
+            return func.ST_Distance(cast(geom, Geography), cast(point, Geography))
+
+        # Step 1: KNN candidates. Their exact distances are valid upper bounds on the
+        # true nearest distance, even though the candidates may not include the nearest.
+        candidates = (
+            select(RiskCell.geom.label("geom"))
+            .where(*scope)
+            .order_by(RiskCell.geom.op("<->")(point))
+            .limit(NEAREST_CANDIDATES)
+            .subquery()
+        )
+        upper_bound = self.session.execute(select(func.min(meters(candidates.c.geom)))).scalar()
+        if upper_bound is None:
+            return None
+        if upper_bound == 0:
+            return 0.0
+
+        # Step 2: every cell closer than the bound lies within this radius (in degrees).
+        meters_per_degree = min(
+            METERS_PER_DEGREE_LON_EQUATOR * max(math.cos(math.radians(lat)), 0.01),
+            METERS_PER_DEGREE_LAT_MIN,
+        )
+        radius_deg = float(upper_bound) * RADIUS_MARGIN / meters_per_degree
+        nearby = (
+            select(RiskCell.geom.label("geom"))
+            .where(*scope, ST_DWithin(RiskCell.geom, point, radius_deg))
+            .subquery()
+        )
+        nearest = self.session.execute(select(func.min(meters(nearby.c.geom)))).scalar()
+        return float(nearest) if nearest is not None else float(upper_bound)
