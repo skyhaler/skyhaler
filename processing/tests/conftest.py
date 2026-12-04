@@ -5,10 +5,16 @@ import yaml
 
 from skyhaler_processing import config as config_module
 
+# The tests check names, windows and labels, not the analysis year chosen in config.yaml, and are
+# written for 2025 dates. Pinning the year here keeps them valid whatever season.year is; the real
+# value is checked in test_config.py against processing/config.yaml.
+TEST_SEASON_YEAR = 2025
+
 
 def config_raw(source: str = "gee") -> dict[str, Any]:
     raw = yaml.safe_load(config_module.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
     raw["inputs"] = {"source": source}
+    raw["season"]["year"] = TEST_SEASON_YEAR
     return raw
 
 
