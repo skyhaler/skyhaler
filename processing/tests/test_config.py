@@ -10,6 +10,7 @@ from skyhaler_processing.config import (
     DEFAULT_CONFIG_PATH,
     ENV_GEE_PROJECT,
     ENV_GEE_SERVICE_ACCOUNT_KEY,
+    ENV_VHR_SOURCE_DIR,
     Config,
     GeeConfigError,
     load_config,
@@ -20,6 +21,7 @@ from skyhaler_processing.config import (
 def _clean_gee_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ENV_GEE_PROJECT, raising=False)
     monkeypatch.delenv(ENV_GEE_SERVICE_ACCOUNT_KEY, raising=False)
+    monkeypatch.delenv(ENV_VHR_SOURCE_DIR, raising=False)
 
 
 @pytest.fixture
@@ -57,13 +59,14 @@ def _assert_contiguous(periods: list[tuple[date, date]]) -> None:
 
 
 def test_default_periods_are_dekads() -> None:
-    config = load_config(dotenv_path=None)
+    config = load_config(DEFAULT_CONFIG_PATH, dotenv_path=None)  # the real config.yaml
     periods = config.periods()
     assert config.season.composite == "dekad"
     assert len(periods) == 9
-    assert periods[0] == (date(2025, 7, 1), date(2025, 7, 10))
-    assert periods[2] == (date(2025, 7, 21), date(2025, 7, 31))
-    assert periods[-1] == (date(2025, 9, 21), date(2025, 9, 30))
+    assert config.season.year == 2023
+    assert periods[0] == (date(2023, 7, 1), date(2023, 7, 10))
+    assert periods[2] == (date(2023, 7, 21), date(2023, 7, 31))
+    assert periods[-1] == (date(2023, 9, 21), date(2023, 9, 30))
     _assert_contiguous(periods)
 
 
@@ -91,9 +94,9 @@ def test_monthly_periods(tmp_path: Path, base_raw: dict[str, Any]) -> None:
     base_raw["season"]["composite"] = "month"
     periods = _load_modified(tmp_path, base_raw).periods()
     assert periods == [
-        (date(2025, 7, 1), date(2025, 7, 31)),
-        (date(2025, 8, 1), date(2025, 8, 31)),
-        (date(2025, 9, 1), date(2025, 9, 30)),
+        (date(2023, 7, 1), date(2023, 7, 31)),
+        (date(2023, 8, 1), date(2023, 8, 31)),
+        (date(2023, 9, 1), date(2023, 9, 30)),
     ]
 
 
@@ -225,7 +228,9 @@ def test_require_gee_raises_when_only_key_set(
         load_config(dotenv_path=None).require_gee()
 
 
-def test_require_gee_project_only_uses_personal_auth(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_require_gee_project_only_uses_personal_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv(ENV_GEE_PROJECT, "test-project")
     gee = load_config(dotenv_path=None).require_gee()
     assert gee.project == "test-project"
@@ -256,3 +261,51 @@ def test_env_values_loaded_from_dotenv(tmp_path: Path) -> None:
     dotenv.write_text(f"{ENV_GEE_PROJECT}=from-dotenv\n", encoding="utf-8")
     config = load_config(dotenv_path=dotenv)
     assert config.gee.project == "from-dotenv"
+
+
+def test_vhr_section_resolves_folders_under_data() -> None:
+    vhr = load_config(dotenv_path=None).require_vhr()
+    data_dir = DEFAULT_CONFIG_PATH.parent.parent / "data"
+    assert vhr.source_dir == (data_dir / "vhr" / "raw").resolve()
+    assert vhr.output_dir == (data_dir / "vhr" / "cog").resolve()
+    assert vhr.sensors == ["KOMPSAT3A", "PLEIADESNEO", "SPOT7"]
+    assert vhr.mask_outside_aoi is True
+    assert vhr.resolution_m == {"PLEIADESNEO": 0.3}
+
+
+def test_vhr_section_is_optional_but_required_by_vhr_scripts(
+    tmp_path: Path, base_raw: dict[str, Any]
+) -> None:
+    del base_raw["vhr"]
+    config = _load_modified(tmp_path, base_raw)
+    assert config.vhr is None
+    with pytest.raises(ValueError, match="vhr"):
+        config.require_vhr()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sensors": []},
+        {"sensors": ["kompsat3a"]},
+        {"resampling": "average"},
+        {"blocksize": 100},
+        {"output_dir": "../data/vhr/raw"},
+        {"resolution_m": {"LANDSAT9": 30}},
+        {"resolution_m": {"PLEIADESNEO": 0}},
+    ],
+)
+def test_invalid_vhr_values_rejected(
+    tmp_path: Path, base_raw: dict[str, Any], change: dict[str, Any]
+) -> None:
+    base_raw["vhr"].update(change)
+    with pytest.raises(ValidationError):
+        _load_modified(tmp_path, base_raw)
+
+
+def test_vhr_source_dir_from_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    drive = tmp_path / "My Drive" / "vizual"
+    monkeypatch.setenv(ENV_VHR_SOURCE_DIR, str(drive))
+    vhr = load_config(dotenv_path=None).require_vhr()
+    assert vhr.source_dir == drive.resolve()
+    assert vhr.output_dir.name == "cog"  # outputs stay local, under data/

@@ -17,6 +17,7 @@ read values from it and never hard-code dates, area, thresholds or `k`.
 | `sentinel1` / `sentinel5p` | GEE collections, QA filters, polarisations, NO2 scaling                                        |
 | `export`                   | Export `destination` (`asset` or `drive`), `asset_folder`, `drive_folder`, `quicklook_dir`     |
 | `risk`                     | Weight `k`, low/medium/high class thresholds and the DB loader `resolution_m`                  |
+| `vhr`                      | VHR folders (`source_dir`, `output_dir`), `sensors`, resampling, AOI mask, COG tile size       |
 
 Secrets and per-person values come from environment variables (or the repo-root `.env`, see
 `.env.example`), never from `config.yaml`:
@@ -31,7 +32,7 @@ Secrets and per-person values come from environment variables (or the repo-root 
 from skyhaler_processing import load_config
 
 config = load_config()  # processing/config.yaml + repo-root .env
-config.periods()  # dekads: [(date(2025, 7, 1), date(2025, 7, 10)), ...] inclusive
+config.periods()  # dekads: [(date(2023, 7, 1), date(2023, 7, 10)), ...] inclusive
 config.aoi_geojson()  # parsed AOI GeoJSON
 gee = config.require_gee()  # raises GeeConfigError if GEE_PROJECT is missing
 ```
@@ -98,7 +99,7 @@ bands are masked and `n_obs` is 0 everywhere, so the loader can fill it from ano
 ```bash
 cd processing
 python scripts/export_s2_composites.py --dry-run             # list what would be exported, no GEE needed
-python scripts/export_s2_composites.py --period 2025-07-01 --wait   # one window as a test
+python scripts/export_s2_composites.py --period 2023-07-01 --wait   # one window as a test
 python scripts/quicklook_s2.py                               # RGB / NDVI / n_obs thumbnails + index.html
 python scripts/export_s2_composites.py                       # all windows (existing assets are skipped)
 ```
@@ -132,7 +133,7 @@ Each composite has `VV` and `VH` in dB, `VH_VV` (VH - VV in dB, cross-polarisati
 ```bash
 cd processing
 python scripts/export_s1_composites.py --dry-run                    # list the windows, no GEE needed
-python scripts/export_s1_composites.py --period 2025-07-01 --wait   # one window as a test
+python scripts/export_s1_composites.py --period 2023-07-01 --wait   # one window as a test
 python scripts/quicklook_s1.py                                      # VV / VH / n_obs previews + index_s1.html
 python scripts/export_s1_composites.py --wait                       # all windows (existing assets skipped)
 ```
@@ -162,6 +163,57 @@ python scripts/load_results.py --data-dir ../data/results --truncate
 
 See the repo-root `README.md` for the data layout, flags and the PostGIS integration test. The
 processing CI job installs the `loader` extra so the raster path is exercised too.
+
+## VHR imagery (task #13)
+
+`scripts/prepare_vhr.py` turns the visual GeoTIFFs made in Colab from the AIM Space archives into
+layers for labelling in QGIS (issue #14) and for the map tile layer (issue #24).
+
+**Inputs.** Download the files from the team's `vizual` Drive folder into `vhr.source_dir`
+(`../data/vhr/raw`), keeping their names: `<SENSOR>_<YYYYMMDD>[_<scene>]_<PRODUCT>.tif`, e.g.
+`KOMPSAT3A_20220719_00067946_PAN.tif`, `PLEIADESNEO_20230802_RGB.tif`. Only the sensors in
+`vhr.sensors` are used (KOMPSAT-3A, Pléiades Neo, SPOT 7); KOMPSAT-2 (Sighișoara) and Landsat
+(30 m) are ignored.
+
+**Without downloading by hand:** install Google Drive for desktop, add a shortcut to the `vizual`
+folder in "My Drive" and point `VHR_SOURCE_DIR` in the repo-root `.env` at it, e.g.
+`VHR_SOURCE_DIR=G:\My Drive\vizual`. It overrides `vhr.source_dir`; Drive fetches each file when the
+script reads it. Outputs still go to `vhr.output_dir`, on the local disk.
+
+**What it does**, per image that meets the study area:
+
+1. reprojects to `crs.metric` (UTM 35N) at the native pixel size rounded to centimetres (0.55 m PAN,
+   2.2 m colour for KOMPSAT-3A; 0.3 m for Pléiades Neo), on a grid snapped to multiples of that
+   size, so tiles of the same product line up pixel for pixel;
+2. crops to the AOI bounding box and marks as invalid, in an internal mask, the pixels outside
+   the AOI polygon (`vhr.mask_outside_aoi`), the fill frame around the scene (0 on every band and
+   connected to the image border) and alpha-transparent pixels. There is no nodata value: pixel
+   values stay as in the source, so a band at 0 in dark vegetation or a deep shadow inside the
+   scene is not hidden;
+3. writes a Cloud Optimized GeoTIFF to `vhr.output_dir` (`../data/vhr/cog`): DEFLATE, 512 px tiles,
+   internal overviews, with `SENSOR`, `ACQUISITION_DATE`, `SOURCE_FILE` and `CREDIT` tags;
+4. builds a VRT mosaic per sensor, date and product when a date has several tiles
+   (`kompsat3a_20220719_pan_mozaic.vrt`);
+5. writes `manifest.json`: date, sensor, product, resolution, bounds and the share of the AOI each
+   image covers. Issue #14 takes `source_image` and `acquired_on` from it.
+
+```bash
+cd processing
+pip install -e ".[dev,loader]"                 # rasterio + numpy
+python scripts/prepare_vhr.py --dry-run         # list inputs, CRS, size and AOI overlap; writes nothing
+python scripts/prepare_vhr.py --only PLEIADES   # one product as a test
+python scripts/prepare_vhr.py                   # everything (already processed images are skipped)
+python scripts/prepare_vhr.py --check           # re-check outputs: CRS, COG layout, overviews, mask, credit
+```
+
+`--overwrite` reprocesses existing outputs. In QGIS, drag the `.tif` or `_mozaic.vrt` files from
+`data/vhr/cog` onto the map; for labelling use PAN (0.55 m) with the colour image on top, or the
+Pléiades Neo RGB.
+
+**Licence.** Data © AIM Space, provided for educational use in the ROSPIN Satellite Data Processing
+Masterclass 2026 (plus KOMPSAT-3A © KARI, Pléiades Neo / SPOT 7 © Airbus DS). Educational use only:
+never commit, upload or host the imagery or anything derived from it, and delete all copies by
+31 January 2027. Everything stays under the git-ignored `data/` folder.
 
 ## Development
 
@@ -201,7 +253,7 @@ window, each with `NO2`, `NO2_norm` (0..1) and `n_obs` (number of valid orbits; 
 ```bash
 cd processing
 python scripts/export_s5p_composites.py --dry-run                  # the 10 layers, no GEE needed
-python scripts/export_s5p_composites.py --period 2025-07-01 --wait  # season + first dekad as a test
+python scripts/export_s5p_composites.py --period 2023-07-01 --wait  # season + first dekad as a test
 python scripts/quicklook_s5p.py                                    # previews + index_s5p.html
 python scripts/export_s5p_composites.py --wait                     # all layers (existing skipped)
 ```
