@@ -193,6 +193,7 @@ All maps, figures and slides must show: **"Data © AIM Space, provided for educa
 ROSPIN Satellite Data Processing Masterclass 2026"** plus the relevant dataset source credit.
 Sector/AOI outputs must also credit **OpenStreetMap contributors, ODbL 1.0**. Keep all licensed
 imagery and derived data private.
+
 ## VHR imagery (task #13)
 
 `scripts/prepare_vhr.py` turns the visual GeoTIFFs made in Colab from the AIM Space archives into

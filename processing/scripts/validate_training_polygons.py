@@ -37,10 +37,11 @@ def _rows(cur: Any, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, 
     return [dict(zip(names, row)) for row in cur.fetchall()]
 
 
-def _filter(source_dataset: str | None, prefix: str = "WHERE") -> tuple[str, tuple[str, ...]]:
-    if source_dataset is None:
-        return "", ()
-    return f"{prefix} source_dataset = %s", (source_dataset,)
+def _where(conditions: list[str], alias: str | None = None) -> str:
+    if not conditions:
+        return ""
+    prefix = f"{alias}." if alias else ""
+    return "WHERE " + " AND ".join(f"{prefix}{condition}" for condition in conditions)
 
 
 def build_report(
@@ -49,14 +50,30 @@ def build_report(
     source_dataset: str | None = None,
     waived_sectors: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    where, params = _filter(source_dataset)
+    conditions = ["source_dataset = %s"] if source_dataset is not None else []
+    params: tuple[Any, ...] = (source_dataset,) if source_dataset is not None else ()
+    where = _where(conditions)
+    tp_where = _where(conditions, "tp")
     join_filter = "AND tp.source_dataset = %s" if source_dataset is not None else ""
-    both_filter = (
-        "WHERE a.source_dataset = %s AND b.source_dataset = %s"
-        if source_dataset is not None
-        else ""
+    both_conditions = (
+        ["a.source_dataset = %s", "b.source_dataset = %s"] if source_dataset is not None else []
     )
+    both_where = _where(both_conditions)
     both_params = (source_dataset, source_dataset) if source_dataset is not None else ()
+    invalid_where = _where(
+        [
+            *conditions,
+            "(NOT ST_IsValid(geom) OR ST_IsEmpty(geom) OR GeometryType(geom) <> 'POLYGON')",
+        ]
+    )
+    wrong_srid_where = _where([*conditions, "ST_SRID(geom) <> 4326"])
+    unknown_labels_where = _where([*conditions, "NOT (label = ANY(%s))"])
+    null_splits_where = _where([*conditions, "split IS NULL"])
+    outside_sector_conditions = [
+        *(["tp.source_dataset = %s"] if source_dataset is not None else []),
+        "NOT EXISTS (SELECT 1 FROM sectors s WHERE ST_Intersects(tp.geom, s.geom))",
+    ]
+    outside_sectors_where = _where(outside_sector_conditions)
 
     with conn.cursor() as cur:
         totals = _rows(
@@ -125,7 +142,9 @@ def build_report(
             FROM sectors s
             LEFT JOIN training_polygons tp
               ON ST_Intersects(tp.geom, s.geom) {join_filter}
-            GROUP BY s.id, s.name, class_group ORDER BY s.name, class_group
+            GROUP BY s.id, s.name, class_group
+            HAVING count(tp.id) > 0
+            ORDER BY s.name, class_group
             """,
             params,
         )
@@ -133,10 +152,7 @@ def build_report(
             cur,
             f"""
             SELECT tp.id, tp.label FROM training_polygons tp
-            WHERE NOT EXISTS (
-                SELECT 1 FROM sectors s WHERE ST_Intersects(tp.geom, s.geom)
-            )
-            {"AND tp.source_dataset = %s" if source_dataset is not None else ""}
+            {outside_sectors_where}
             ORDER BY tp.id
             """,
             params,
@@ -147,7 +163,7 @@ def build_report(
             SELECT tp.id, tp.label, array_agg(s.name ORDER BY s.name) AS sectors
             FROM training_polygons tp
             JOIN sectors s ON ST_Intersects(tp.geom, s.geom)
-            {where.replace("WHERE", "WHERE tp.", 1) if where else ""}
+            {tp_where}
             GROUP BY tp.id, tp.label HAVING count(s.id) > 1 ORDER BY tp.id
             """,
             params,
@@ -159,10 +175,7 @@ def build_report(
             SELECT id, label, GeometryType(geom) AS geometry_type,
                    ST_IsEmpty(geom) AS empty, ST_IsValidReason(geom) AS reason
             FROM training_polygons
-            {where}
-            {"AND" if where else "WHERE"} (
-                NOT ST_IsValid(geom) OR ST_IsEmpty(geom) OR GeometryType(geom) <> 'POLYGON'
-            )
+            {invalid_where}
             ORDER BY id
             """,
             params,
@@ -171,7 +184,8 @@ def build_report(
             cur,
             f"""
             SELECT id, label, ST_SRID(geom) AS srid FROM training_polygons
-            {where} {"AND" if where else "WHERE"} ST_SRID(geom) <> 4326 ORDER BY id
+            {wrong_srid_where}
+            ORDER BY id
             """,
             params,
         )
@@ -179,7 +193,8 @@ def build_report(
             cur,
             f"""
             SELECT id, label FROM training_polygons
-            {where} {"AND" if where else "WHERE"} NOT (label = ANY(%s)) ORDER BY id
+            {unknown_labels_where}
+            ORDER BY id
             """,
             (*params, list(ALLOWED_LABELS)),
         )
@@ -187,7 +202,8 @@ def build_report(
             cur,
             f"""
             SELECT id, label FROM training_polygons
-            {where} {"AND" if where else "WHERE"} split IS NULL ORDER BY id
+            {null_splits_where}
+            ORDER BY id
             """,
             params,
         )
@@ -226,7 +242,7 @@ def build_report(
             FROM training_polygons a
             JOIN training_polygons b
               ON a.id < b.id AND a.geom && b.geom AND ST_Intersects(a.geom, b.geom)
-            {both_filter}
+            {both_where}
         """
         positive_negative_overlaps = _rows(
             cur,
@@ -236,7 +252,7 @@ def build_report(
                    round(ST_Area(ST_Transform(ST_Intersection(a.geom, b.geom), 32635))::numeric, 3)
                        AS area_m2
             {overlap_from}
-            {"AND" if both_filter else "WHERE"}
+            {"AND" if both_where else "WHERE"}
               ((a.label = 'ruderal' AND
                 b.label IN ({", ".join(repr(label) for label in NEGATIVE_LABELS)})) OR
                (b.label = 'ruderal' AND
@@ -254,7 +270,7 @@ def build_report(
                    round(ST_Area(ST_Transform(ST_Intersection(a.geom, b.geom), 32635))::numeric, 3)
                        AS area_m2
             {overlap_from}
-            {"AND" if both_filter else "WHERE"}
+            {"AND" if both_where else "WHERE"}
               (CASE WHEN a.label = 'ruderal' THEN 'positive' ELSE 'negative' END) =
               (CASE WHEN b.label = 'ruderal' THEN 'positive' ELSE 'negative' END)
               AND ST_Area(ST_Transform(ST_Intersection(a.geom, b.geom), 32635)) > 1.0
@@ -350,6 +366,7 @@ def render_text(report: dict[str, Any]) -> str:
     ]:
         names = {
             "by_class_group": "class_group",
+            "by_label_split": "label",
             "by_sector": "name",
             "by_sector_class_group": "sector",
             "by_source_image": "source_image",

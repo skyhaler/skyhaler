@@ -82,6 +82,18 @@ def clean_tables():
             cur.execute("TRUNCATE TABLE training_polygons, sectors RESTART IDENTITY")
 
 
+SECTOR_BASE_X = 419500
+SECTOR_BASE_Y = 4924500
+SECTOR_SIZE_M = 900
+SECTOR_STEP_M = 1000
+
+
+def metric_square_to_wgs84(x: float, y: float, size: float) -> Polygon:
+    transformer = Transformer.from_crs(32635, 4326, always_xy=True)
+    corners = [(x, y), (x + size, y), (x + size, y + size), (x, y + size), (x, y)]
+    return Polygon([transformer.transform(px, py) for px, py in corners])
+
+
 def training_gpkg(path: Path) -> list[PreparedPolygon]:
     with fiona.open(
         path,
@@ -96,7 +108,12 @@ def training_gpkg(path: Path) -> list[PreparedPolygon]:
             properties["label"] = "ruderal" if index % 2 else "lawn"
             dst.write(
                 {
-                    "geometry": mapping(square(420000 + index * 1100, 4925000)),
+                    "geometry": mapping(
+                        square(
+                            SECTOR_BASE_X + 50 + index * SECTOR_STEP_M,
+                            SECTOR_BASE_Y + 50,
+                        )
+                    ),
                     "properties": properties,
                 }
             )
@@ -130,6 +147,17 @@ def test_training_load_is_idempotent_dataset_scoped_and_atomic(tmp_path: Path, m
                 """
             )
             before = cur.fetchall()
+            cur.execute(
+                """
+                SELECT ST_X(ST_Centroid(geom)), ST_Y(ST_Centroid(geom))
+                FROM training_polygons WHERE source_dataset = 'first'
+                """
+            )
+            centroids = cur.fetchall()
+            assert centroids
+            for longitude, latitude in centroids:
+                assert 25.9 < longitude < 26.3
+                assert 44.3 < latitude < 44.6
 
     real_connect = psycopg2.connect
 
@@ -189,13 +217,13 @@ def test_training_load_is_idempotent_dataset_scoped_and_atomic(tmp_path: Path, m
 
 
 def sector_geojson(path: Path) -> None:
-    transformer = Transformer.from_crs(32635, 4326, always_xy=True)
-    lon, lat = transformer.transform(420000, 4925000)
     features = []
     for index in range(6):
-        x = lon + index * 0.01
-        y = lat
-        geometry = square(x, y, 0.009)
+        geometry = metric_square_to_wgs84(
+            SECTOR_BASE_X + index * SECTOR_STEP_M,
+            SECTOR_BASE_Y,
+            SECTOR_SIZE_M,
+        )
         features.append(
             {
                 "type": "Feature",
@@ -205,6 +233,36 @@ def sector_geojson(path: Path) -> None:
         )
     path.write_text(
         json.dumps({"type": "FeatureCollection", "features": features}), encoding="utf-8"
+    )
+
+
+def seed_report_data(tmp_path: Path) -> None:
+    assert DATABASE_URL is not None
+    path = tmp_path / "sectors.geojson"
+    sector_geojson(path)
+    load_sectors.load(
+        get_database_url(DATABASE_URL), load_sectors.read_sectors(path), truncate=True
+    )
+    shared_block = "1000m:419:4924"
+    polygons = [
+        prepared(
+            "layer:1",
+            square(SECTOR_BASE_X + 100, SECTOR_BASE_Y + 100),
+            "ruderal",
+            "train",
+            shared_block,
+        ),
+        prepared(
+            "layer:2",
+            square(SECTOR_BASE_X + 105, SECTOR_BASE_Y + 105),
+            "lawn",
+            "test",
+            shared_block,
+        ),
+        prepared("layer:3", square(0, 0), "forest", "train", "1000m:0:0"),
+    ]
+    load_training_polygons.load_polygons(
+        get_database_url(DATABASE_URL), polygons, source_dataset="bad"
     )
 
 
@@ -231,20 +289,7 @@ def test_sectors_loader_loads_six_valid_multipolygons(tmp_path: Path):
 
 def test_report_detects_overlap_block_leak_and_outside_sector(tmp_path: Path, capsys):
     assert DATABASE_URL is not None
-    path = tmp_path / "sectors.geojson"
-    sector_geojson(path)
-    load_sectors.load(
-        get_database_url(DATABASE_URL), load_sectors.read_sectors(path), truncate=True
-    )
-    shared_block = "1000m:420:4925"
-    polygons = [
-        prepared("layer:1", square(420000, 4925000), "ruderal", "train", shared_block),
-        prepared("layer:2", square(420005, 4925005), "lawn", "test", shared_block),
-        prepared("layer:3", square(0, 0), "forest", "train", "1000m:0:0"),
-    ]
-    load_training_polygons.load_polygons(
-        get_database_url(DATABASE_URL), polygons, source_dataset="bad"
-    )
+    seed_report_data(tmp_path)
 
     exit_code = validate_training_polygons.main(
         [
@@ -261,4 +306,26 @@ def test_report_detects_overlap_block_leak_and_outside_sector(tmp_path: Path, ca
     assert report["failed"]
     assert len(report["checks"]["positive_negative_overlaps"]) == 1
     assert len(report["checks"]["block_split_leaks"]) == 1
-    assert len(report["outside_sectors"]) == 1
+    assert [row["label"] for row in report["outside_sectors"]] == ["forest"]
+
+    exit_code = validate_training_polygons.main(
+        ["--database-url", DATABASE_URL, "--source-dataset", "bad", "--format", "text"]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Poligoane totale: 3" in captured.out
+    assert "error:" not in captured.err
+
+
+def test_report_text_runs_without_source_dataset_filter(tmp_path: Path, capsys):
+    assert DATABASE_URL is not None
+    seed_report_data(tmp_path)
+
+    exit_code = validate_training_polygons.main(
+        ["--database-url", DATABASE_URL, "--format", "text"]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Poligoane totale: 3" in captured.out
+    assert "Poligoane în afara sectoarelor: 1" in captured.out
+    assert "error:" not in captured.err
