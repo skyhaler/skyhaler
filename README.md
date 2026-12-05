@@ -87,10 +87,14 @@ threadpool worker while it is built. The table above was measured when every fea
 Vector tiles (`ST_AsMVT`) remain the long-term answer for larger areas.
 
 **NO₂ resolution.** NO₂ cells are stored on the native Sentinel-5P grid (0.01°, ~1.1 km), one
-polygon per measurement, clipped to the extent of the risk grid. Risk cells stay on the 100 m grid and
-take `no2_normalized` from the pixel that covers them; both layers use the same normalisation
-bounds, so the NO₂ legend matches the value used in the risk formula. An NO₂ raster at least as fine
+polygon per measurement. Only pixels whose footprint overlaps the risk grid extent with a positive
+area are stored (exact test in the metric CRS; pixels that only touch its edge are dropped), so the
+10 km export buffer never reaches the database. Risk cells stay on the 100 m grid and take
+`no2_normalized` from the pixel that covers them; both layers use the same normalisation bounds,
+so the NO₂ legend matches the value used in the risk formula. An NO₂ raster at least as fine
 as the risk grid is still aggregated onto it. Responses are ordered by `no2_mol_m2` descending.
+After deploying this change, re-run the loader for every period: cells loaded earlier stay on the
+100 m grid until their period is reloaded.
 
 Pydantic models document the responses (`/docs`); the GeoJSON endpoints return pre-built JSON
 instead of validating each feature. Tests: mock-based unit tests plus

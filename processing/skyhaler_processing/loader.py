@@ -262,6 +262,42 @@ def _window_covering(
     return row0, row1, col0, col1
 
 
+def _overlaps_rect(
+    xs: list[float],
+    ys: list[float],
+    rect: tuple[float, float, float, float],
+    tolerance: float = 1e-6,
+) -> bool:
+    """True if the convex polygon (xs, ys) and the axis-aligned rect share a positive area.
+
+    Separating-axis test: two convex shapes are disjoint iff some edge normal of either
+    shape separates their projections. Shapes that only touch along an edge or at a
+    corner (overlap within ``tolerance``) count as disjoint.
+    """
+    left, bottom, right, top = rect
+    if (
+        max(xs) <= left + tolerance
+        or min(xs) >= right - tolerance
+        or max(ys) <= bottom + tolerance
+        or min(ys) >= top - tolerance
+    ):
+        return False
+    corners = ((left, bottom), (right, bottom), (right, top), (left, top))
+    count = len(xs)
+    for i in range(count):
+        nx = ys[(i + 1) % count] - ys[i]
+        ny = xs[i] - xs[(i + 1) % count]
+        length = math.hypot(nx, ny)
+        if length == 0.0:
+            continue
+        nx, ny = nx / length, ny / length
+        poly = [x * nx + y * ny for x, y in zip(xs, ys)]
+        box = [x * nx + y * ny for x, y in corners]
+        if max(poly) <= min(box) + tolerance or max(box) <= min(poly) + tolerance:
+            return False
+    return True
+
+
 def _native_no2_rows(
     period: PeriodInput,
     *,
@@ -272,8 +308,12 @@ def _native_no2_rows(
 ) -> list[tuple[str, float, float]]:
     """NO2 rows on the source raster's own pixels (no upsampling).
 
-    Only pixels touching the risk grid extent are kept (the S5P export is buffered beyond
-    the study area). Values are normalised with ``norm_bounds``, the same bounds used for
+    Only pixels that overlap the risk grid extent with a positive area are kept (the S5P
+    export is buffered beyond the study area). Each candidate pixel's corners are
+    projected to ``metric_crs`` and tested exactly against the extent; pixels that only
+    touch its edge are dropped. Pixel edges are treated as straight in ``metric_crs``,
+    which is exact for a metric source and off by well under a millimetre for 0.01 degree
+    pixels. Values are normalised with ``norm_bounds``, the same bounds used for
     the risk cells, so the NO2 layer and ``risk_cells.no2_normalized`` share one scale. A
     provided ``no2_norm_raster`` wins where it is valid, as on the risk grid.
     """
@@ -313,11 +353,33 @@ def _native_no2_rows(
     row0, row1, col0, col1 = _window_covering(
         src_transform, src_crs, src_width, src_height, metric_crs, metric_bounds
     )
+    if row0 >= row1 or col0 >= col1:
+        return []
+
+    # Pixel corners of the candidate window, projected once to the metric CRS.
+    corner_cols, corner_rows = np.meshgrid(
+        np.arange(col0, col1 + 1, dtype=np.float64),
+        np.arange(row0, row1 + 1, dtype=np.float64),
+    )
+    a, b, c, d, e, f = src_transform[:6]
+    src_xs = a * corner_cols + b * corner_rows + c
+    src_ys = d * corner_cols + e * corner_rows + f
+    to_metric = Transformer.from_crs(src_crs, metric_crs, always_xy=True)
+    metric_xs, metric_ys = (
+        np.asarray(v).reshape(src_xs.shape) for v in to_metric.transform(src_xs, src_ys)
+    )
+
     transformer = Transformer.from_crs(src_crs, storage_crs, always_xy=True)
     rows: list[tuple[str, float, float]] = []
     for row_idx in range(row0, row1):
         for col_idx in range(col0, col1):
             if not valid[row_idx, col_idx]:
+                continue
+            i, j = row_idx - row0, col_idx - col0
+            corner_index = ((i, j), (i, j + 1), (i + 1, j + 1), (i + 1, j))
+            pixel_xs = [float(metric_xs[k]) for k in corner_index]
+            pixel_ys = [float(metric_ys[k]) for k in corner_index]
+            if not _overlaps_rect(pixel_xs, pixel_ys, metric_bounds):
                 continue
             norm_val = float(norm[row_idx, col_idx])
             rows.append(
