@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.api.v1.risk import get_repository
+from app.core.cache import response_cache
 from app.main import app
 from app.schemas.risk import BBoxQuery, PeriodResponse
 
@@ -80,17 +82,25 @@ class FakeRepository:
         self.point_risk: Optional[dict[str, Any]] = None
         self.risk_truncated = False
         self.no2_truncated = False
+        self.data_version: Any = (1,)
+        self.call_counts: dict[str, int] = {"risk": 0, "no2": 0}
 
     def get_periods(self):
         return self.periods
 
-    def get_risk_features(self, **kwargs) -> tuple[list[dict[str, Any]], bool]:
-        self.calls["risk"] = kwargs
-        return self.risk_features, self.risk_truncated
+    def get_data_version(self) -> Any:
+        return self.data_version
 
-    def get_no2_features(self, **kwargs) -> tuple[list[dict[str, Any]], bool]:
+    # The real repository returns each feature as JSON text built by PostgreSQL.
+    def get_risk_features(self, **kwargs) -> tuple[list[str], bool]:
+        self.calls["risk"] = kwargs
+        self.call_counts["risk"] += 1
+        return [json.dumps(f) for f in self.risk_features], self.risk_truncated
+
+    def get_no2_features(self, **kwargs) -> tuple[list[str], bool]:
         self.calls["no2"] = kwargs
-        return self.no2_features, self.no2_truncated
+        self.call_counts["no2"] += 1
+        return [json.dumps(f) for f in self.no2_features], self.no2_truncated
 
     def get_point_risk(self, **kwargs) -> Optional[dict[str, Any]]:
         self.calls["point"] = kwargs
@@ -448,3 +458,110 @@ def test_bbox_query_to_polygon_wkt() -> None:
     assert bbox.to_polygon_wkt() == (
         "POLYGON((26.0 44.4, 26.1 44.4, 26.1 44.5, 26.0 44.5, 26.0 44.4))"
     )
+
+
+# --------------------------------------------------------------------------- response cache
+
+
+def test_identical_request_is_served_from_cache(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    fake_repo.risk_features = [RISK_FEATURE]
+    params = {**BBOX_PARAMS, "period_id": 1}
+
+    first = client.get("/api/v1/risk", params=params)
+    second = client.get("/api/v1/risk", params=params)
+
+    assert first.headers["x-cache"] == "MISS"
+    assert second.headers["x-cache"] == "HIT"
+    assert second.content == first.content
+    assert fake_repo.call_counts["risk"] == 1
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"period_id": 2},
+        {"limit": 10},
+        {"model_version": "v3"},
+        {"maxx": 26.3},
+    ],
+)
+def test_different_parameters_are_cached_separately(
+    client: TestClient, fake_repo: FakeRepository, changed: dict
+) -> None:
+    params = {**BBOX_PARAMS, "period_id": 1}
+    client.get("/api/v1/risk", params=params)
+    response = client.get("/api/v1/risk", params={**params, **changed})
+
+    assert response.headers["x-cache"] == "MISS"
+    assert fake_repo.call_counts["risk"] == 2
+
+
+def test_risk_and_no2_do_not_share_entries(client: TestClient, fake_repo: FakeRepository) -> None:
+    fake_repo.risk_features = [RISK_FEATURE]
+    fake_repo.no2_features = [NO2_FEATURE]
+    params = {**BBOX_PARAMS, "period_id": 1}
+
+    risk = client.get("/api/v1/risk", params=params).json()
+    no2 = client.get("/api/v1/risk/no2", params=params).json()
+
+    assert risk["features"] == [RISK_FEATURE]
+    assert no2["features"] == [NO2_FEATURE]
+
+
+def test_new_data_version_invalidates_the_cache(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    """A loader run changes the data version; the next request must see the new cells."""
+    params = {**BBOX_PARAMS, "period_id": 1}
+    fake_repo.risk_features = [RISK_FEATURE]
+    assert client.get("/api/v1/risk", params=params).json()["count"] == 1
+
+    fake_repo.risk_features = [RISK_FEATURE, RISK_FEATURE]
+    fake_repo.data_version = (2,)
+    response = client.get("/api/v1/risk", params=params)
+
+    assert response.headers["x-cache"] == "MISS"
+    assert response.json()["count"] == 2
+
+
+def test_invalid_requests_do_not_touch_the_cache(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    response = client.get("/api/v1/risk", params={**BBOX_PARAMS})  # no period
+    assert response.status_code == 422
+    assert len(response_cache) == 0
+    assert fake_repo.call_counts["risk"] == 0
+
+
+def test_cache_can_be_disabled(
+    client: TestClient, fake_repo: FakeRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(response_cache, "ttl_seconds", 0)
+    params = {**BBOX_PARAMS, "period_id": 1}
+
+    client.get("/api/v1/risk", params=params)
+    response = client.get("/api/v1/risk", params=params)
+
+    assert response.headers["x-cache"] == "BYPASS"
+    assert fake_repo.call_counts["risk"] == 2
+
+
+def test_response_body_is_valid_geojson_with_null_properties(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    feature = {**RISK_FEATURE, "properties": {**RISK_FEATURE["properties"]}}
+    feature["properties"]["no2_normalized"] = None
+    fake_repo.risk_features = [feature, RISK_FEATURE]
+    fake_repo.risk_truncated = True
+
+    response = client.get("/api/v1/risk", params={**BBOX_PARAMS, "period_id": 1})
+
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {
+        "type": "FeatureCollection",
+        "features": [feature, RISK_FEATURE],
+        "count": 2,
+        "truncated": True,
+    }
