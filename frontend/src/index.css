@@ -1687,3 +1687,138 @@
         grid-template-columns: repeat(2, 1fr);
       }
     }
+
+/* Issue #25: About panel metrics */
+.metrics-section {
+  margin-top: 18px;
+}
+
+.metrics-status {
+  margin-top: 18px;
+  padding: 16px;
+  font-weight: 500;
+}
+
+.metrics-error {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #ef4444;
+}
+
+.metrics-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.metrics-badge {
+  font-size: 0.78rem;
+  font-family: monospace;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.16);
+}
+
+.metrics-meta {
+  font-size: 0.9rem;
+  opacity: 0.8;
+  margin: 6px 0 12px;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.metrics-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+
+.metrics-table th,
+.metrics-table td {
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.2);
+}
+
+.metrics-table th {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+
+.metrics-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.formula-box {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: rgba(127, 127, 127, 0.12);
+  font-size: 1rem;
+  overflow-x: auto;
+}
+
+.threshold-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.threshold-pill {
+  font-size: 0.85rem;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.14);
+  text-transform: capitalize;
+}
+
+.metrics-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.metric-label {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+
+.metric-value {
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.metric-sub {
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
+.metric-pending {
+  font-size: 0.95rem;
+  font-style: italic;
+  opacity: 0.75;
+  padding: 8px 0;
+}
+
+.limitations-list {
+  margin: 10px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
