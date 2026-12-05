@@ -1,39 +1,216 @@
-export default function AboutView() {
-  return (
-    <section className="view active" aria-label="About the data">
-      <h1>About the data</h1>
-      <p className="subtitle">Where each layer comes from, and how real feeds plug into Skyhaler.</p>
+import { useEffect, useState } from 'react';
+import { getModelMetrics } from '../../api';
 
+function formatResolution(meters) {
+  if (meters >= 1000) {
+    const km = (meters / 1000).toFixed(1).replace('.', ',');
+    return `~${km} km`;
+  }
+  return `${meters} m`;
+}
+
+function formatThresholdRanges(thresholds = [], levels = []) {
+  if (thresholds.length < 2 || levels.length < 3) return [];
+  const [t1, t2] = thresholds;
+  return [
+    { level: levels[0], range: `< ${t1}` },
+    { level: levels[1], range: `${t1} – ${t2}` },
+    { level: levels[2], range: `> ${t2}` },
+  ];
+}
+
+export default function AboutView() {
+  const [metrics, setMetrics] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    async function load() {
+      setLoading(true);
+      setError(false);
+      try {
+        const data = await getModelMetrics();
+        if (active) setMetrics(data);
+      } catch {
+        if (active) setError(true);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    load();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const ranges = metrics
+    ? formatThresholdRanges(metrics.formula?.thresholds, metrics.formula?.levels)
+    : [];
+
+  return (
+    <section className="view active" aria-label="About Skyhaler">
+      <h1>About Skyhaler</h1>
+      <p className="subtitle">
+        Satellite-based ragweed (Ambrosia) and NO₂ risk mapping for Bucharest.
+      </p>
+
+      {/* Cele 3 carduri introductive */}
       <div className="aboutgrid">
         <div className="surface">
-          <b>Sentinel-2</b>
-          <p>Multispectral satellite imagery provides vegetation clues and highlights potential unmanaged vacant plots across Bucharest&apos;s peri-urban ring, not definitive proof of ragweed.</p>
+          <b>Multi-sensor Earth Observation</b>
+          <p>
+            Combines optical vegetation indices (Sentinel-2) with radar
+            backscatter (Sentinel-1) on a 100 m risk grid.
+          </p>
         </div>
         <div className="surface">
-          <b>Sentinel-5P</b>
-          <p>Atmospheric TROPOMI observations support broader-scale nitrogen dioxide (NO₂) air quality estimates over major urban traffic corridors and intersections.</p>
+          <b>Air-quality amplification</b>
+          <p>
+            Tropospheric NO₂ from Sentinel-5P scales the baseline ragweed score
+            where air pollution compounds respiratory risk.
+          </p>
         </div>
         <div className="surface">
-          <b>Citizen reports</b>
-          <p>Community pins submitted by Bucharest residents highlight untended lots to inspect, with on-site field verification required before municipal mowing.</p>
+          <b>Transparent validation</b>
+          <p>
+            Model parameters, coverage, and accuracy metrics are loaded directly
+            from the Skyhaler API.
+          </p>
         </div>
       </div>
 
-      <div className="surface" style={{ marginTop: 18 }}>
-        <b>How a risk level is made</b>
-        <p style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--text-secondary)', margin: '10px 0 0' }}>
-          1. <b style={{ color: 'var(--text-primary)' }}>Detect likely source areas</b> from Sentinel-2 vegetation indices and vacant-lot boundaries.<br />
-          2. <b style={{ color: 'var(--text-primary)' }}>Confirm species</b> with citizen reports and sector hall field checks.<br />
-          3. <b style={{ color: 'var(--text-primary)' }}>Combine proximity and season</b> into an intuitive Low, Moderate, High, or Very high local risk level.
-        </p>
-      </div>
+      {/* Stările de încărcare / eroare */}
+      {loading && (
+        <div className="surface metrics-status">
+          Se încarcă metricile modelului…
+        </div>
+      )}
 
-      <div className="surface" style={{ marginTop: 18 }}>
-        <b>Real vs. Live data mode</b>
-        <p style={{ fontSize: 13, lineHeight: 1.65, color: 'var(--text-secondary)', margin: '10px 0 0' }}>
-          Use the bottom-left toggle button to switch between <b style={{ color: 'var(--text-primary)' }}>Real data</b> (Bucharest historical/period snapshots) and <b style={{ color: 'var(--text-primary)' }}>Live data</b> (empty by default until connected via <code>window.SkyhalerAPI.setRealData(...)</code>). Displayed risk levels and air quality indicators do not constitute medical advice.
-        </p>
-      </div>
+      {!loading && error && (
+        <div className="surface metrics-status metrics-error">
+          API-ul nu răspunde
+        </div>
+      )}
+
+      {/* Conținutul dinamic din API */}
+      {!loading && !error && metrics && (
+        <>
+          {/* 1. Surse și rezoluții */}
+          <div className="surface metrics-section">
+            <div className="metrics-header">
+              <b>Sources &amp; resolutions</b>
+              <span className="metrics-badge">
+                {metrics.model_version}
+              </span>
+            </div>
+
+            {metrics.coverage && (
+              <p className="metrics-meta">
+                Coverage: {metrics.coverage.start_date} – {metrics.coverage.end_date}{' '}
+                ({metrics.coverage.periods} periods ·{' '}
+                {metrics.coverage.risk_cells.toLocaleString()} risk cells)
+              </p>
+            )}
+
+            <div className="table-wrap">
+              <table className="metrics-table">
+                <thead>
+                  <tr>
+                    <th>Source</th>
+                    <th>Resolution</th>
+                    <th>Role</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {metrics.sources?.map((src) => (
+                    <tr key={src.id}>
+                      <td>{src.name}</td>
+                      <td>{formatResolution(src.resolution_m)}</td>
+                      <td>{src.role}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 2. Formula riscului */}
+          {metrics.formula && (
+            <div className="surface metrics-section">
+              <b>Risk formula</b>
+              <div className="formula-box">
+                <code>{metrics.formula.expression}</code>
+              </div>
+              <p className="metrics-meta">
+                Amplification factor <code>k = {metrics.formula.k}</code>
+              </p>
+              {ranges.length > 0 && (
+                <div className="threshold-pills">
+                  {ranges.map((item) => (
+                    <span key={item.level} className={`threshold-pill level-${item.level}`}>
+                      <strong>{item.level}</strong>: {item.range}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 3. Acuratețea modelului (AUC & Boyce) */}
+          <div className="metrics-section">
+            <div className="metrics-cards">
+              <div className="surface metric-card">
+                <span className="metric-label">ROC AUC</span>
+                {metrics.validation ? (
+                  <>
+                    <div className="metric-value">
+                      {metrics.validation.auc.toFixed(2)}
+                    </div>
+                    <div className="metric-sub">
+                      {metrics.validation.n_presence} presence points ·{' '}
+                      {metrics.validation.n_background.toLocaleString()} background
+                    </div>
+                  </>
+                ) : (
+                  <div className="metric-pending">Validarea nu a rulat încă</div>
+                )}
+              </div>
+
+              <div className="surface metric-card">
+                <span className="metric-label">Boyce Index</span>
+                {metrics.validation ? (
+                  <>
+                    <div className="metric-value">
+                      {metrics.validation.boyce.toFixed(2)}
+                    </div>
+                    <div className="metric-sub">
+                      {metrics.validation.n_presence} presence points · evaluated{' '}
+                      {metrics.validation.evaluated_at}
+                    </div>
+                  </>
+                ) : (
+                  <div className="metric-pending">Validarea nu a rulat încă</div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 4. Limitări */}
+          {metrics.limitations?.length > 0 && (
+            <div className="surface metrics-section">
+              <b>Limitations</b>
+              <ul className="limitations-list">
+                {metrics.limitations.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
     </section>
   );
 }
