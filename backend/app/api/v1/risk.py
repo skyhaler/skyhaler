@@ -62,12 +62,14 @@ def cached_geojson(
     """Serve ``build()`` through the response cache.
 
     The cache is dropped whenever the database's data version changes (a loader run), so
-    a hit never returns cells from before the last load. ``X-Cache`` tells HIT from MISS.
+    a hit never returns cells from before the last load. If the version cannot be read,
+    the cache is bypassed: without it a loader run would go unnoticed until the TTL.
+    ``X-Cache`` is ``HIT``, ``MISS`` or ``BYPASS``.
     """
-    if not response_cache.enabled:
+    version = repo.get_data_version() if response_cache.enabled else None
+    if version is None:
         return Response(build(), media_type="application/json", headers={"X-Cache": "BYPASS"})
 
-    version = repo.get_data_version()
     response_cache.sync_version(version)
     # The version is part of the key too: a request that read the cells just before a
     # loader commit must not store them under the new version.

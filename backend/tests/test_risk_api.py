@@ -565,3 +565,18 @@ def test_response_body_is_valid_geojson_with_null_properties(
         "count": 2,
         "truncated": True,
     }
+
+
+def test_cache_is_bypassed_when_the_data_version_is_unknown(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    """Without a data version a loader run would go unnoticed, so nothing is cached."""
+    fake_repo.data_version = None
+    params = {**BBOX_PARAMS, "period_id": 1}
+
+    client.get("/api/v1/risk", params=params)
+    response = client.get("/api/v1/risk", params=params)
+
+    assert response.headers["x-cache"] == "BYPASS"
+    assert fake_repo.call_counts["risk"] == 2
+    assert len(response_cache) == 0

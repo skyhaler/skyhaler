@@ -78,8 +78,9 @@ threadpool worker while it is built. The table above was measured when every fea
   cheap fingerprint of the cell tables (`max(id)` and the relfilenode of `risk_cells`, `no2_cells`
   and `periods`); a loader run changes it (DELETE + INSERT gives new ids, TRUNCATE a new
   relfilenode), so the whole cache is dropped and the next request sees the new cells. The TTL is
-  a backstop. The `X-Cache` header is `HIT`, `MISS` or `BYPASS` (cache disabled). The cache is per
-  worker process and is configured in `backend/.env`:
+  a backstop. The `X-Cache` header is `HIT`, `MISS` or `BYPASS` (cache disabled, or the fingerprint
+  could not be read, in which case the response is built fresh). The cache is per worker process
+  and is configured in `backend/.env`:
   - `RESPONSE_CACHE_TTL_SECONDS` (default `600`; `0` disables the cache)
   - `RESPONSE_CACHE_MAX_MB` (default `256`; least recently used entries are evicted first)
 
