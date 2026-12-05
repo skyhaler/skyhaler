@@ -116,10 +116,30 @@ jobs:
           pip install -r backend/requirements.txt
           pip install -e "./processing[dev,loader]"
 
+      - name: Create the _test database
+        run: |
+          python - <<'PY'
+          import psycopg2
+
+          conn = psycopg2.connect("postgresql://skyhaler:skyhaler@localhost:5432/skyhaler")
+          conn.autocommit = True
+          with conn.cursor() as cur:
+              cur.execute("SELECT 1 FROM pg_database WHERE datname = 'skyhaler_test'")
+              if cur.fetchone() is None:
+                  cur.execute("CREATE DATABASE skyhaler_test")
+          conn.close()
+          PY
+
       - name: Apply migrations to an empty database
         working-directory: backend
         env:
           DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler
+        run: alembic upgrade head
+
+      - name: Apply migrations to the _test database
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test
         run: alembic upgrade head
 
       - name: Reload all results into the empty database
@@ -128,3 +148,15 @@ jobs:
           # SQLAlchemy-style URL on purpose: the loader must normalize it for psycopg2.
           SKYHALER_TEST_DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler
         run: pytest tests/test_loader_postgres.py -v
+
+      - name: Run training PostGIS tests
+        working-directory: processing
+        env:
+          SKYHALER_TEST_DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test
+        run: |
+          set -o pipefail
+          pytest tests/test_training_postgis.py -v | tee /tmp/training-postgis.log
+          if grep -q "SKIPPED" /tmp/training-postgis.log; then
+            echo "::error::PostGIS training tests were skipped"
+            exit 1
+          fi

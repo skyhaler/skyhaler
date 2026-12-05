@@ -2,7 +2,18 @@ from datetime import date, datetime
 from typing import Any, Optional
 
 from geoalchemy2 import Geometry
-from sqlalchemy import Date, DateTime, Float, ForeignKey, Integer, String, func
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -77,17 +88,31 @@ class No2Cell(Base):
 
 class TrainingPolygon(Base):
     __tablename__ = "training_polygons"
+    __table_args__ = (
+        UniqueConstraint(
+            "source_dataset",
+            "source_feature_id",
+            name="uq_training_polygons_source_feature",
+        ),
+        CheckConstraint(
+            "split IS NULL OR split IN ('train', 'test')",
+            name="ck_training_polygons_split",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     geom: Mapped[Any] = mapped_column(
         Geometry(geometry_type="POLYGON", srid=4326, spatial_index=True),
         nullable=False,
     )
-    label: Mapped[str] = mapped_column(String, nullable=False)
+    label: Mapped[str] = mapped_column(String, nullable=False, index=True)
     source_image: Mapped[str] = mapped_column(String, nullable=False)
     acquired_on: Mapped[date] = mapped_column(Date, nullable=False)
     labelled_by: Mapped[str] = mapped_column(String, nullable=False)
-    split: Mapped[str] = mapped_column(String, nullable=False)
+    split: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    block_id: Mapped[str | None] = mapped_column(Text, nullable=True, index=True)
+    source_dataset: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_feature_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ValidationPoint(Base):
