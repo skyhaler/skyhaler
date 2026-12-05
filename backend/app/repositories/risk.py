@@ -183,8 +183,8 @@ class RiskRepository:
     ) -> tuple[list[str], bool]:
         """Return ``(features, truncated)``, highest ``no2_mol_m2`` first.
 
-        Each feature is a GeoJSON Feature as a JSON string. Cells are the native
-        Sentinel-5P pixels (~1.1 km), one polygon per measurement.
+        Each feature is a GeoJSON Feature as a JSON string. Cells are the 0.01°
+        Sentinel-5P L3 grid cells (~1.1 km), one polygon per grid cell.
         """
         feature = _feature_json(
             No2Cell.geom,

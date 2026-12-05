@@ -411,7 +411,9 @@ def read_and_align_rasters(
 
     Risk cells always use the target grid. NO2 cells use the target grid only when the
     NO2 raster is at least as fine; a coarser raster (Sentinel-5P, ~1.1 km) is stored on
-    its own pixels instead of being repeated ~100 times on the 100 m grid.
+    its own pixels instead of being repeated ~100 times on the 100 m grid. "Native" below
+    means the raster's own grid (for S5P the 0.01° L3 grid, itself regridded from the
+    ~3.5 x 5.5 km TROPOMI footprint), not the instrument resolution.
     """
     import numpy as np
     import rasterio
