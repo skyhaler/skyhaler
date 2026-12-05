@@ -197,6 +197,11 @@ The whole load runs in a single transaction, so `--truncate` is safe to repeat.
 `scripts/suggest_thresholds.py` reads `risk_cells` and prints the p50/p75/p90/p95 of `risk_value`
 over cells with `ambrosia_score > 0` across all periods, then proposes the low/medium and
 medium/high breaks; set `risk.thresholds` from it and update `risk.thresholds_calibrated_for`.
+The thresholds in `config.yaml` are the p50 and p90 of `risk_value` over the nine windows of the
+`rules-v1` score (about 50% low, 40% medium, 10% high of the cells with `ambrosia_score > 0`), fixed
+for every window so the classes stay comparable across the season; recalibrate them when the model
+score replaces `rules-v1`. The choice of `k` (0.5, a design weight) is justified in
+`docs/REQUIREMENTS.md` section 9.5.
 
 ```bash
 pip install -e ".[loader]"
