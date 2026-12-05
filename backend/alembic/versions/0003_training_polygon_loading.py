@@ -30,7 +30,7 @@ def upgrade() -> None:
     op.create_check_constraint(
         "ck_training_polygons_split",
         "training_polygons",
-        "split IS NULL OR split IN ('train', 'test')",
+        "split IN ('train', 'test')",
     )
     op.create_index("ix_training_polygons_label", "training_polygons", ["label"])
     op.create_index("ix_training_polygons_split", "training_polygons", ["split"])

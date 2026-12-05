@@ -135,9 +135,10 @@ def read_polygons(
 
         is_multi = geometry.geom_type == "MultiPolygon"
         parts = list(geometry.geoms) if is_multi else [geometry]
+        feature_centroid = geometry.centroid
+        feature_block_id = block_id(feature_centroid.x, feature_centroid.y, block_size_m)
         for part_index, part in enumerate(parts):
             part_id = f"{feature_id}:{part_index}" if is_multi else feature_id
-            centroid = part.centroid
             prepared.append(
                 PreparedPolygon(
                     source_feature_id=part_id,
@@ -145,7 +146,7 @@ def read_polygons(
                     source_image=source_image,
                     acquired_on=acquired_on or date.min,
                     labelled_by=labelled_by,
-                    block_id=block_id(centroid.x, centroid.y, block_size_m),
+                    block_id=feature_block_id,
                     geometry_wkb=wkb.dumps(part),
                     source_dataset=dataset,
                 )
@@ -270,16 +271,68 @@ def print_split_summary(polygons: list[PreparedPolygon]) -> None:
             warnings.warn(f"{label}: clasa apare într-o singură împărțire", stacklevel=2)
 
 
-def load_polygons(database_url: str, polygons: list[PreparedPolygon]) -> None:
-    """Rebuild the whole table from the given files in a single transaction."""
+def _table_contents(cur) -> tuple[int, list[str]]:
+    cur.execute("SELECT count(*) FROM training_polygons")
+    row_count = cur.fetchone()[0]
+    cur.execute(
+        """
+        SELECT DISTINCT COALESCE(source_dataset, '(fără source_dataset)')
+        FROM training_polygons
+        ORDER BY 1
+        """
+    )
+    return row_count, [row[0] for row in cur.fetchall()]
+
+
+def load_polygons(
+    database_url: str,
+    polygons: list[PreparedPolygon],
+    *,
+    truncate: bool = False,
+) -> None:
+    """Replace the table only when explicitly allowed; never truncate silently."""
     missing = [polygon.source_feature_id for polygon in polygons if not polygon.source_dataset]
     if missing:
         raise ValueError(f"polygons without source_dataset: {', '.join(missing)}")
 
+    incoming_datasets = sorted({polygon.source_dataset or "" for polygon in polygons})
     with closing(psycopg2.connect(database_url)) as conn:
         try:
             with conn.cursor() as cur:
-                cur.execute("TRUNCATE TABLE training_polygons RESTART IDENTITY")
+                existing_count, existing_datasets = _table_contents(cur)
+                if existing_count and not truncate:
+                    raise ValueError(
+                        f"tabelul training_polygons conține deja {existing_count} rânduri "
+                        f"din seturile: {', '.join(existing_datasets)}. "
+                        "Toate fișierele etichetatorilor trebuie încărcate împreună într-o "
+                        "singură rulare; adaugă --truncate pentru a înlocui tabelul."
+                    )
+
+                if truncate:
+                    if existing_count:
+                        print(
+                            f"Se elimină {existing_count} rânduri din seturile: "
+                            f"{', '.join(existing_datasets)}."
+                        )
+                    else:
+                        print("Tabelul training_polygons este gol; nu se elimină nimic.")
+                    print(
+                        f"Se încarcă {len(polygons)} poligoane din seturile: "
+                        f"{', '.join(incoming_datasets)}."
+                    )
+                    lost = sorted(set(existing_datasets) - set(incoming_datasets))
+                    if lost:
+                        print(
+                            "Atenție: seturile existente care nu apar în fișierele noi "
+                            f"vor fi pierdute: {', '.join(lost)}."
+                        )
+                    cur.execute("TRUNCATE TABLE training_polygons RESTART IDENTITY")
+                elif not existing_count:
+                    print(
+                        f"Tabelul training_polygons este gol; se încarcă {len(polygons)} "
+                        f"poligoane din seturile: {', '.join(incoming_datasets)}."
+                    )
+
                 for polygon in polygons:
                     cur.execute(
                         """
@@ -325,7 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--truncate",
         action="store_true",
-        help="compatibility flag; every run rebuilds the table from the given files",
+        help=("înlocuiește toate rândurile existente; obligatoriu când tabelul nu este gol"),
     )
     parser.add_argument("--database-url")
     return parser
@@ -355,7 +408,11 @@ def main(argv: list[str] | None = None) -> int:
             block_size_m=args.block_size_m,
         )
         assign_splits(polygons, test_fraction=args.test_fraction, seed=args.seed)
-        load_polygons(get_database_url(args.database_url), polygons)
+        load_polygons(
+            get_database_url(args.database_url),
+            polygons,
+            truncate=args.truncate,
+        )
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

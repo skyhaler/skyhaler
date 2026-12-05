@@ -123,8 +123,29 @@ def test_block_ids_and_multipolygon_explosion_are_stable(tmp_path: Path):
     assert [polygon.source_feature_id for polygon in second] == [
         polygon.source_feature_id for polygon in first
     ]
-    assert len({polygon.block_id for polygon in first}) == 2
+    assert {polygon.block_id for polygon in first} == {"1000m:420:4925"}
     assert {polygon.source_dataset for polygon in first} == {"multi"}
+
+
+def test_multipolygon_parts_share_one_block_and_split_regardless_of_order(tmp_path: Path):
+    parts = [square(420000, 4925000), square(423000, 4928000)]
+    assert len({block_id(part.centroid.x, part.centroid.y, 1000) for part in parts}) == 2
+
+    forward_path = tmp_path / "forward-multi.gpkg"
+    reverse_path = tmp_path / "reverse-multi.gpkg"
+    write_gpkg(forward_path, [(MultiPolygon(parts), PROPERTIES)])
+    write_gpkg(reverse_path, [(MultiPolygon(list(reversed(parts))), PROPERTIES)])
+
+    forward = read_polygons(forward_path)
+    reverse = read_polygons(reverse_path)
+    assign_splits(forward)
+    assign_splits(reverse)
+
+    assert len(forward) == len(reverse) == 2
+    assert len({polygon.block_id for polygon in forward}) == 1
+    assert len({polygon.split for polygon in forward}) == 1
+    assert {polygon.block_id for polygon in forward} == {polygon.block_id for polygon in reverse}
+    assert {polygon.split for polygon in forward} == {polygon.split for polygon in reverse}
 
 
 def test_3d_polygon_is_flattened_before_wkb(tmp_path: Path):

@@ -187,8 +187,10 @@ python processing/scripts/validate_training_polygons.py
 The training loader accepts one or more GeoPackages. **Load every labeller's file together in the
 same run:** `source_dataset` is the file stem (duplicate stems are refused), and the 1000 m blocks
 plus the train/test split are computed over the union of all files, never per file. Each run
-rebuilds `training_polygons` from exactly the files given in one transaction, so always pass the
-full set even when only one file changed. `--source-dataset` is allowed only with a single file.
+rebuilds `training_polygons` from exactly the files given in one transaction. A non-empty table is
+refused unless `--truncate` is passed; with it, the loader prints the existing row count and
+datasets, warns about any datasets that would be dropped, and then replaces the table. Always pass
+the full set even when only one file changed. `--source-dataset` is allowed only with a single file.
 The independent ~10% second-labelling file is a review artefact and must **not** be passed to this
 loader, so keep it outside `data/labelling/` or exclude it from the glob.
 

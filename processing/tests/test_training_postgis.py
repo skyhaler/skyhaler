@@ -136,26 +136,27 @@ def training_gpkg(path: Path) -> list[PreparedPolygon]:
     return polygons
 
 
+def stored_rows(url: str) -> list[tuple[Any, ...]]:
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT source_dataset, source_feature_id, label, split, block_id,
+                       ST_AsEWKB(geom)
+                FROM training_polygons
+                ORDER BY source_dataset, source_feature_id
+                """
+            )
+            return cur.fetchall()
+
+
 def test_training_load_rebuilds_table_idempotently_and_atomically(tmp_path: Path, monkeypatch):
     assert DATABASE_URL is not None
     polygons = training_gpkg(tmp_path / "first.gpkg") + training_gpkg(tmp_path / "other.gpkg")
     url = get_database_url(DATABASE_URL)
 
-    def stored_rows() -> list[tuple[Any, ...]]:
-        with psycopg2.connect(url) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT source_dataset, source_feature_id, label, split, block_id,
-                           ST_AsEWKB(geom)
-                    FROM training_polygons
-                    ORDER BY source_dataset, source_feature_id
-                    """
-                )
-                return cur.fetchall()
-
     load_training_polygons.load_polygons(url, polygons)
-    first_load = stored_rows()
+    first_load = stored_rows(url)
 
     with psycopg2.connect(url) as conn:
         with conn.cursor() as cur:
@@ -178,8 +179,8 @@ def test_training_load_rebuilds_table_idempotently_and_atomically(tmp_path: Path
                 assert 25.9 < longitude < 26.3
                 assert 44.3 < latitude < 44.6
 
-    load_training_polygons.load_polygons(url, polygons)
-    assert stored_rows() == first_load
+    load_training_polygons.load_polygons(url, polygons, truncate=True)
+    assert stored_rows(url) == first_load
 
     real_connect = psycopg2.connect
 
@@ -223,10 +224,71 @@ def test_training_load_rebuilds_table_idempotently_and_atomically(tmp_path: Path
         lambda database_url: FailingConnection(real_connect(database_url)),
     )
     with pytest.raises(RuntimeError, match="injected"):
-        load_training_polygons.load_polygons(url, polygons)
+        load_training_polygons.load_polygons(url, polygons, truncate=True)
     monkeypatch.undo()
 
-    assert stored_rows() == first_load
+    assert stored_rows(url) == first_load
+
+
+def test_training_load_empty_table_needs_no_truncate(tmp_path: Path):
+    assert DATABASE_URL is not None
+    url = get_database_url(DATABASE_URL)
+    polygons = training_gpkg(tmp_path / "empty-start.gpkg")
+
+    load_training_polygons.load_polygons(url, polygons, truncate=False)
+
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT source_dataset, count(*) FROM training_polygons "
+                "GROUP BY source_dataset ORDER BY source_dataset"
+            )
+            assert cur.fetchall() == [("empty-start", 3)]
+
+
+def test_training_load_refuses_non_empty_table_without_truncate(tmp_path: Path):
+    assert DATABASE_URL is not None
+    url = get_database_url(DATABASE_URL)
+    first = training_gpkg(tmp_path / "first.gpkg")
+    other = training_gpkg(tmp_path / "other.gpkg")
+
+    load_training_polygons.load_polygons(url, first)
+    before = stored_rows(url)
+
+    with pytest.raises(ValueError) as error:
+        load_training_polygons.load_polygons(url, other)
+
+    message = str(error.value)
+    assert "3" in message
+    assert "first" in message
+    assert "--truncate" in message
+    assert stored_rows(url) == before
+
+
+def test_training_load_with_truncate_reports_removed_and_loaded_datasets(tmp_path: Path, capsys):
+    assert DATABASE_URL is not None
+    url = get_database_url(DATABASE_URL)
+    first = training_gpkg(tmp_path / "first.gpkg")
+    other = training_gpkg(tmp_path / "other.gpkg")
+
+    load_training_polygons.load_polygons(url, first)
+    capsys.readouterr()
+
+    load_training_polygons.load_polygons(url, other, truncate=True)
+    output = capsys.readouterr().out
+
+    assert "3" in output
+    assert "first" in output
+    assert "other" in output
+    assert "pierdute" in output
+
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT source_dataset, count(*) FROM training_polygons "
+                "GROUP BY source_dataset ORDER BY source_dataset"
+            )
+            assert cur.fetchall() == [("other", 3)]
 
 
 def sector_geojson(path: Path) -> None:
@@ -303,6 +365,7 @@ def test_sectors_loader_loads_six_valid_multipolygons(tmp_path: Path):
 def test_report_detects_overlap_block_leak_and_outside_sector(tmp_path: Path, capsys):
     assert DATABASE_URL is not None
     seed_report_data(tmp_path)
+    capsys.readouterr()
 
     exit_code = validate_training_polygons.main(
         [
@@ -333,6 +396,7 @@ def test_report_detects_overlap_block_leak_and_outside_sector(tmp_path: Path, ca
 def test_report_text_runs_without_source_dataset_filter(tmp_path: Path, capsys):
     assert DATABASE_URL is not None
     seed_report_data(tmp_path)
+    capsys.readouterr()
 
     exit_code = validate_training_polygons.main(
         ["--database-url", DATABASE_URL, "--format", "text"]

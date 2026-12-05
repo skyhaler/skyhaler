@@ -95,7 +95,7 @@ class TrainingPolygon(Base):
             name="uq_training_polygons_source_feature",
         ),
         CheckConstraint(
-            "split IS NULL OR split IN ('train', 'test')",
+            "split IN ('train', 'test')",
             name="ck_training_polygons_split",
         ),
     )

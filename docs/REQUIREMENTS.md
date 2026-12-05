@@ -100,7 +100,10 @@ never split polygons from one block between train and test. Precompute the per-l
 (`0.30 × label total`), order blocks by descending polygon count with the seed-14 shuffle breaking
 ties, and assign a block to test only when that lowers the total squared relative deviation from
 the per-label targets. Although labels are attached to individual polygons, evaluation remains
-honest by area rather than by an independent polygon-wise split.
+honest by area rather than by an independent polygon-wise split. Polygons close to either side of a
+1000 m block border can land in different splits, so spatial autocorrelation is not fully removed
+and the test estimate is slightly optimistic; a buffer between blocks is a possible later
+refinement.
 
 #### Sectors, provenance and independent review
 
@@ -111,7 +114,9 @@ explicit, documented waiver for a sector with very little coverage.
 
 Every polygon records `label`, `source_image`, `acquired_on` and `labelled_by`. Reports count
 polygons per `source_image` to expose sensor/year confounding. All labellers' files must be loaded
-together in one run so block ids and the split see the union. Independent second labelling of
+together in one run so block ids and the split see the union. A reload refuses a non-empty table
+unless `--truncate` is passed; with it, the loader reports the existing rows and datasets, including
+any dataset that would be dropped, before replacing the table. Independent second labelling of
 approximately 10% of polygons remains a separate review file; it is not loaded into
 `training_polygons` and is outside this tooling.
 
