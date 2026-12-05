@@ -6,6 +6,7 @@ import json
 import math
 import sys
 import types
+import warnings
 from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -909,7 +910,8 @@ def test_run_loader_uses_configured_default_resolution(monkeypatch):
         score_raster=Path("score.tif"),
         no2_raster=Path("no2.tif"),
     )
-    with pytest.warns(RuntimeWarning, match="calibrated"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)  # matching calibration: no warning
         results = run_loader([period], config=cfg, database_url="postgresql+psycopg2://u:p@h/db")
 
     assert results == [(1, 0, 0)]
@@ -925,6 +927,50 @@ def test_run_loader_uses_configured_default_resolution(monkeypatch):
     payload = json.loads(inserts[0].args[1][1])
     assert payload["risk_formula"] == RISK_FORMULA == "multiplicative_amplifier"
     assert payload["k"] == cfg.risk.k
+
+
+def test_run_loader_warns_when_thresholds_are_calibrated_for_another_formula(monkeypatch):
+    cfg = load_config()
+    stale = cfg.model_copy(
+        update={"risk": cfg.risk.model_copy(update={"thresholds_calibrated_for": "additive"})}
+    )
+    cursor_cm = MagicMock()
+    cursor_cm.__enter__.return_value.fetchone.return_value = None
+
+    class FakeConn:
+        def cursor(self):
+            return cursor_cm
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    fake_psycopg2 = types.ModuleType("psycopg2")
+    fake_psycopg2.connect = lambda *args, **kwargs: FakeConn()
+    monkeypatch.setitem(sys.modules, "psycopg2", fake_psycopg2)
+    monkeypatch.setattr(
+        "skyhaler_processing.loader.read_and_align_rasters",
+        lambda period, **kwargs: CellGridResult([], []),
+    )
+    monkeypatch.setattr(
+        "skyhaler_processing.loader.load_period_to_db",
+        lambda **kwargs: (1, 0, 0),
+    )
+
+    period = PeriodInput(
+        start_date=date(2025, 7, 1),
+        end_date=date(2025, 7, 10),
+        label="2025-07-01_2025-07-10",
+        score_raster=Path("score.tif"),
+        no2_raster=Path("no2.tif"),
+    )
+    with pytest.warns(RuntimeWarning, match="calibrated"):
+        run_loader([period], config=stale, database_url="postgresql://u:p@h/db")
 
 
 def test_run_loader_rejects_reused_version_with_another_formula(monkeypatch):
@@ -958,7 +1004,8 @@ def test_run_loader_rejects_reused_version_with_another_formula(monkeypatch):
         score_raster=Path("score.tif"),
         no2_raster=Path("no2.tif"),
     )
-    with pytest.warns(RuntimeWarning, match="calibrated"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
         with pytest.raises(ValueError, match="risk_formula"):
             run_loader([period], model_version="v1", database_url="postgresql://u:p@h/db")
 
@@ -999,7 +1046,8 @@ def test_run_loader_rolls_back_on_failure(monkeypatch):
         score_raster=Path("score.tif"),
         no2_raster=Path("no2.tif"),
     )
-    with pytest.warns(RuntimeWarning, match="calibrated"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
         with pytest.raises(RuntimeError, match="bad raster"):
             run_loader([period], truncate=True, database_url="postgresql://u:p@h/db")
 

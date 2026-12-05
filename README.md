@@ -12,9 +12,19 @@ Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoi
 | `GET /risk?minx=&miny=&maxx=&maxy=&period_id=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, highest `risk_value` first                     |
 | `GET /risk/no2?minx=&miny=&maxx=&maxy=&period_id=&limit=`            | NO₂ cells as GeoJSON `FeatureCollection`, highest `no2_mol_m2` first                      |
 | `GET /risk/point?lon=&lat=&period_id=&model_version=`                | Risk at a point: level, value, scores and distance to the nearest high-risk cell          |
+| `GET /model/metrics?model_version=`                                  | Model card for the "About the data" panel (#25): formula, sources, validation             |
 
 `minx`/`miny`/`maxx`/`maxy` are required and define the bounding box. Spatial filtering uses
 PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with `ST_AsGeoJSON`.
+
+**Model metrics.** `/model/metrics` describes one model version (default: the most recently
+created `model_runs` row): `formula` (name, expression, `k`, thresholds, levels), `sources`
+(Sentinel-2/1/5P and the risk grid, with resolutions in meters), `coverage` (periods, date range
+and number of risk cells loaded for the version), `validation` (AUC, Boyce, presence/background
+counts; `null` until `processing/scripts/validate_score.py --store-db` has run) and
+`limitations` (strings, always ending with "Not medical advice."). An unknown version, or an
+empty `model_runs` table, returns `404`. The response shape is the contract used by the
+frontend's About panel: change both together.
 
 **Point lookup.** `/risk/point` returns the cell covering `lon`/`lat` plus
 `nearest_high_risk_m`, the distance in meters to the nearest `risk_level = "high"` cell in the
@@ -86,10 +96,14 @@ threadpool worker while it is built. The table above was measured when every fea
 
 Vector tiles (`ST_AsMVT`) remain the long-term answer for larger areas.
 
-**NO₂ resolution.** NO₂ cells are stored on the native Sentinel-5P grid (0.01°, ~1.1 km), one
-polygon per measurement. Only pixels whose footprint overlaps the risk grid extent with a positive
-area are stored (exact test in the metric CRS; pixels that only touch its edge are dropped), so the
-10 km export buffer never reaches the database. Risk cells stay on the 100 m grid and take
+**NO₂ resolution.** NO₂ cells are stored on the grid of the exported Sentinel-5P product: the
+0.01° Level-3 grid (~1.1 km), one polygon per grid cell. This grid is not the instrument's
+resolution: the TROPOMI ground pixel is about 3.5 × 5.5 km and the L3 product is already regridded,
+so neighbouring cells are not independent measurements. "Native" in the code means this L3 grid,
+as opposed to the 100 m risk grid. Cells are kept whole, never cut to the study area: a cell is
+stored only if it overlaps the risk grid extent with a positive area (exact test in the metric
+CRS; cells that only touch its edge are dropped), so the 10 km export buffer never reaches the
+database. Risk cells stay on the 100 m grid and take
 `no2_normalized` from the pixel that covers them; both layers use the same normalisation bounds,
 so the NO₂ legend matches the value used in the risk formula. An NO₂ raster at least as fine
 as the risk grid is still aggregated onto it. Responses are ordered by `no2_mol_m2` descending.

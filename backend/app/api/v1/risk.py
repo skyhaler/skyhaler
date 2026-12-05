@@ -221,8 +221,9 @@ def get_no2(
     larger areas are cut to the highest NO2 values with ``truncated: true``. Cached like
     ``/risk``.
 
-    Cells are the native Sentinel-5P pixels (~1.1 km), not the 100 m risk grid, so a
-    city view is a few hundred polygons and each one is a real measurement.
+    Cells are the 0.01° Sentinel-5P L3 grid cells (~1.1 km), not the 100 m risk grid, so
+    a city view is a few hundred polygons with no duplicates. The L3 grid is regridded from
+    the ~3.5 x 5.5 km TROPOMI footprint, so neighbouring cells are not independent.
     """
     validate_bbox(minx, miny, maxx, maxy)
     validate_period_selection(period_id, start_date, end_date)

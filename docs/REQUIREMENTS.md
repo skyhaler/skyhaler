@@ -1,31 +1,37 @@
 # Requirements (draft, to be agreed by the team)
 
 ## Goal
+
 Help people with allergies and asthma plan ahead by combining pollen sources (e.g. ragweed) and air quality.
 Study area: Bucharest. Deadline: ROSPIN Demo Day, December 2026 (confirm date: 11 or 12 Dec).
 
 ## Data
-| Source | Use | Notes |
-| --- | --- | --- |
-| Sentinel-2 (GEE) | vegetation, NDVI, Red Edge | free |
-| Sentinel-5P (TROPOMI) | NO2, aerosol, HCHO | free, 3.5 x 5.5 km |
-| PlanetScope (Planet Insights) | 3 m time series | SR change on 30 Nov 2026, keep periods consistent |
-| KOMPSAT-3A / Pleiades Neo / SPOT 7 | VHR summer imagery | masterclass licence, private only |
-| Ragweed ground truth | validation | to be collected |
+
+| Source                             | Use                        | Notes                                             |
+| ---------------------------------- | -------------------------- | ------------------------------------------------- |
+| Sentinel-2 (GEE)                   | vegetation, NDVI, Red Edge | free                                              |
+| Sentinel-5P (TROPOMI)              | NO2, aerosol, HCHO         | free, 3.5 x 5.5 km                                |
+| PlanetScope (Planet Insights)      | 3 m time series            | SR change on 30 Nov 2026, keep periods consistent |
+| KOMPSAT-3A / Pleiades Neo / SPOT 7 | VHR summer imagery         | masterclass licence, private only                 |
+| Ragweed ground truth               | validation                 | to be collected                                   |
 
 ## Functional (TBD)
+
 - Map with pollen-source layer and air quality layer.
 - TBD: user input, alerts, time resolution.
 
 ## Non-functional
+
 - No secrets or data in git.
 - Licence: educational use only, private demo, credit lines on all outputs.
 - Romanian labels in outputs.
 
 ## Validation
+
 - Independent reference (ground truth), baseline, honest test split by area/time, uncertainty stated.
 
 ## Open questions
+
 - Final study area (Pleiades 38 km2 vs a KOMPSAT-3A tile).
 - Who owns which component.
 
@@ -38,16 +44,16 @@ Study area: Bucharest. Deadline: ROSPIN Demo Day, December 2026 (confirm date: 1
 
 #### Comparison
 
-| Criterion | Leaflet | MapLibre GL JS |
-| --- | --- | --- |
-| GeoJSON layers | Native support | Native support |
-| VHR raster/tile layers | Native support | Native support |
-| Legends | Custom controls | Custom controls |
-| Geolocation | Built-in (`map.locate()`) | Built-in (`GeolocateControl`) |
-| Rendering | SVG / Canvas | GPU-accelerated WebGL |
-| Vector tiles | Requires plugins | Native support |
+| Criterion                   | Leaflet                             | MapLibre GL JS                         |
+| --------------------------- | ----------------------------------- | -------------------------------------- |
+| GeoJSON layers              | Native support                      | Native support                         |
+| VHR raster/tile layers      | Native support                      | Native support                         |
+| Legends                     | Custom controls                     | Custom controls                        |
+| Geolocation                 | Built-in (`map.locate()`)           | Built-in (`GeolocateControl`)          |
+| Rendering                   | SVG / Canvas                        | GPU-accelerated WebGL                  |
+| Vector tiles                | Requires plugins                    | Native support                         |
 | Performance with many cells | May require additional optimization | Better suited to large, tiled datasets |
-| Implementation complexity | Low | Moderate |
+| Implementation complexity   | Low                                 | Moderate                               |
 
 #### Rationale
 
@@ -74,3 +80,109 @@ Performance must be validated with actual project datasets.
 
 - https://leafletjs.com/reference.html
 - https://maplibre.org/maplibre-gl-js/docs/
+
+### D002 — Training-polygon labels, collection targets and spatial split (Issue #14)
+
+- Date: 2026-12-05
+- Decision: Seven manual classes, spatially blocked train/test assignment, and sector/coverage-aware reporting
+
+#### Classes and targets
+
+The positive class is `ruderal`. The negative classes are `lawn`, `crops`, `bare_soil`,
+`buildings`, `forest` and `water`. The loader rejects every other label. `class_group`
+(`positive` or `negative`) is derived in code and is not stored.
+
+Collect at least 100 `ruderal` polygons (ideally 120–150) and at least 180 negative polygons
+in total. Minimum negative sub-class counts are 40 each for `lawn`, `crops` and `bare_soil`,
+and 20 each for `buildings`, `forest` and `water`. The first three are the classes most easily
+confused with ruderal.
+
+#### Split
+
+Use polygon centroids in EPSG:32635 to assign polygons to 1000 m spatial blocks. Compute the
+split over the **union of every labeller's GeoPackage loaded in the same run**, never per file.
+Assign each whole block to train or test with target test fraction 0.30 and deterministic seed 14;
+never split polygons from one block between train and test. Precompute the per-label test target
+(`0.30 × label total`), order blocks by descending polygon count with the seed-14 shuffle breaking
+ties, and assign a block to test only when that lowers the total squared relative deviation from
+the per-label targets. Although labels are attached to individual polygons, evaluation remains
+honest by area rather than by an independent polygon-wise split. Polygons close to either side of a
+1000 m block border can land in different splits, so spatial autocorrelation is not fully removed
+and the test estimate is slightly optimistic; a buffer between blocks is a possible later
+refinement.
+
+#### Sectors, provenance and independent review
+
+Load Bucharest sectors 1–6 from OpenStreetMap (ODbL). VHR imagery covers only about 62% of the
+AOI (union of Pleiades 2023, KOMPSAT-3A 2021-07-29 and 2021-08-25, and SPOT7 2021-08-20;
+Pleiades alone covers about 16%). Judge sector spread against VHR-covered area and allow an
+explicit, documented waiver for a sector with very little coverage.
+
+Every polygon records `label`, `source_image`, `acquired_on` and `labelled_by`. Reports count
+polygons per `source_image` to expose sensor/year confounding. All labellers' files must be loaded
+together in one run so block ids and the split see the union. A reload refuses a non-empty table
+unless `--truncate` is passed; with it, the loader reports the existing rows and datasets, including
+any dataset that would be dropped, before replacing the table. Independent second labelling of
+approximately 10% of polygons remains a separate review file; it is not loaded into
+`training_polygons` and is outside this tooling.
+
+#### Rationale
+
+A fixed class vocabulary prevents ambiguous training data. Minimum counts focus effort on
+confusable negative classes, while deterministic spatial blocks reduce spatial leakage and make
+loads reproducible. Source and sector breakdowns reveal coverage and sensor biases that a single
+overall accuracy would hide.
+
+#### Trade-offs
+
+Whole-block splitting cannot guarantee exact class proportions, especially for spatially
+clustered or rare classes. Coverage is incomplete and differs by sensor and year, so sector and
+source balances are diagnostic targets rather than proof of representativeness. Manual review
+and second labelling are still required; the tooling does not create or validate semantic labels.
+
+### 9.5 Risk score, NO₂ amplification and levels
+
+The final risk combines the ragweed source score with the NO₂ exposure:
+
+    risk = ambrosia_score × (1 + k × no2_normalized)
+
+`ambrosia_score` and `no2_normalized` are both in [0, 1], so `risk` lies in [0, 1 + k]. NO₂ is
+normalised with the p5/p95 of the Sentinel-5P composite (`sentinel5p.normalise_percentiles`).
+The NO₂ term only amplifies the source score; it cannot create risk where there is no ragweed
+source (`ambrosia_score = 0` gives `risk = 0`).
+
+**Choice of k = 0.5.** The multiplier is a design weight, not a fitted coefficient.
+The literature supports the direction of the effect but not its size:
+
+- Ragweed exposed to NO₂ produces pollen with more of the major allergen Amb a 1 (Zhao et al.
+  2015), and roadside ragweed pollen is more allergenic (Ghiani et al. 2012; see also Frank &
+  Ernst 2016, Front. Plant Sci. 7:91).
+- Epidemiological estimates of the NO₂ effect on allergic outcomes are small: OR 1.08 per
+  10 µg/m³ (Wang et al. 2024, J Asthma Allergy 17:349-359), +1.3% respiratory ER admissions per
+  10 µg/m³ (PMC4974813), pooled RR 1.004 (EHP 2023;131:047003).
+
+With k = 0.5 the maximum amplification is +50% of the source score, reached at the p95 NO₂
+level. This is equivalent to an NO₂ contrast of about 53 µg/m³ at the 8% per 10 µg/m³ estimate,
+or about 314 µg/m³ at the 1.3% per 10 µg/m³ estimate. k = 0.5 is therefore a generous weight
+compared with the epidemiology; k = 0.25 is also defensible. The effect of k is documented
+below so the value can be changed in `config.yaml` (`risk.k`) without touching the code.
+
+**Levels.** Thresholds are the p50 and p90 of `risk_value` over the cells with
+`ambrosia_score > 0` in all nine 2023 dekad windows (201 465 cell-windows, `rules-v1` score,
+k = 0.5): low < 0.0745, medium 0.0745-0.4175, high ≥ 0.4175. This gives 50.0% low, 40.0%
+medium and 10.0% high of the cells with a non-zero source score. The thresholds are fixed for
+all windows so the classes stay comparable across the season.
+
+Sensitivity of the class shares to k, with the thresholds above held fixed
+(cells with `ambrosia_score > 0`):
+
+| k    | low   | medium | high  |
+| ---- | ----- | ------ | ----- |
+| 0.0  | 56.1% | 38.0%  | 5.9%  |
+| 0.25 | 52.8% | 39.3%  | 7.9%  |
+| 0.5  | 50.0% | 40.0%  | 10.0% |
+| 1.0  | 45.5% | 40.4%  | 14.0% |
+
+The thresholds are calibrated for the rule-based `rules-v1` score
+(`risk.thresholds_calibrated_for: multiplicative_amplifier`). They must be recalibrated with
+`scripts/suggest_thresholds.py` when the model score replaces `rules-v1` (task #28).
