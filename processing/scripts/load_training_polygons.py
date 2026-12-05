@@ -88,48 +88,49 @@ def read_polygons(
     errors: list[str] = []
     for feature in features:
         fid = str(feature.id)
-        feature_id = f"{path}: {layer_name}:{fid}"
+        feature_id = f"{layer_name}:{fid}"
+        error_id = f"{path}: {feature_id}"
         properties = feature.get("properties")
 
         label_value = _property(properties, label_field)
         label = str(label_value).strip() if label_value is not None else ""
         if label not in ALLOWED_LABELS:
-            errors.append(f"{feature_id}: unknown label {label!r}; allowed: {ALLOWED_LABELS}")
+            errors.append(f"{error_id}: unknown label {label!r}; allowed: {ALLOWED_LABELS}")
 
         image_value = _property(properties, source_image_field)
         source_image = str(image_value).strip() if image_value is not None else ""
         if not source_image:
-            errors.append(f"{feature_id}: source_image must be non-empty")
+            errors.append(f"{error_id}: source_image must be non-empty")
 
         author_value = _property(properties, labelled_by_field)
         labelled_by = str(author_value).strip() if author_value is not None else ""
         if not labelled_by:
-            errors.append(f"{feature_id}: labelled_by must be non-empty")
+            errors.append(f"{error_id}: labelled_by must be non-empty")
 
         try:
             acquired_on = _acquired_on(_property(properties, acquired_on_field))
         except (TypeError, ValueError):
-            errors.append(f"{feature_id}: acquired_on must be a valid ISO date (YYYY-MM-DD)")
+            errors.append(f"{error_id}: acquired_on must be a valid ISO date (YYYY-MM-DD)")
             acquired_on = None
 
         geometry_mapping = feature.get("geometry")
         if geometry_mapping is None:
-            errors.append(f"{feature_id}: geometry is empty")
+            errors.append(f"{error_id}: geometry is empty")
             continue
         try:
             geometry = shape(geometry_mapping)
         except Exception as exc:
-            errors.append(f"{feature_id}: cannot read geometry: {exc}")
+            errors.append(f"{error_id}: cannot read geometry: {exc}")
             continue
         geometry = force_2d(geometry)
         if geometry.is_empty:
-            errors.append(f"{feature_id}: geometry is empty")
+            errors.append(f"{error_id}: geometry is empty")
             continue
         if geometry.geom_type not in {"Polygon", "MultiPolygon"}:
-            errors.append(f"{feature_id}: expected Polygon/MultiPolygon, got {geometry.geom_type}")
+            errors.append(f"{error_id}: expected Polygon/MultiPolygon, got {geometry.geom_type}")
             continue
         if not geometry.is_valid:
-            errors.append(f"{feature_id}: invalid geometry: {explain_validity(geometry)}")
+            errors.append(f"{error_id}: invalid geometry: {explain_validity(geometry)}")
             continue
 
         is_multi = geometry.geom_type == "MultiPolygon"

@@ -116,9 +116,10 @@ def test_block_ids_and_multipolygon_explosion_are_stable(tmp_path: Path):
     first = read_polygons(path)
     second = read_polygons(path)
     assert [polygon.source_feature_id for polygon in first] == [
-        f"{path}: training_polygons:1:0",
-        f"{path}: training_polygons:1:1",
+        "training_polygons:1:0",
+        "training_polygons:1:1",
     ]
+    assert all(str(path) not in polygon.source_feature_id for polygon in first)
     assert [polygon.source_feature_id for polygon in second] == [
         polygon.source_feature_id for polygon in first
     ]
