@@ -157,6 +157,36 @@ python scripts/load_results.py --data-dir ../data/results --truncate
 See the repo-root `README.md` for the data layout, flags and the PostGIS integration test. The
 processing CI job installs the `loader` extra so the raster path is exercised too.
 
+## Training-polygon labelling and validation (issue #14)
+
+Humans label training polygons manually in QGIS on summer VHR imagery; the tooling never creates
+labels. Label well inside objects, leaving an inner buffer of 3–5 m from object edges. Spread work
+across sectors where VHR coverage allows, and avoid mixing incompatible seasons. Fill every
+`label`, `source_image`, `acquired_on` and `labelled_by` field. Allowed labels are `ruderal`,
+`lawn`, `crops`, `bare_soil`, `buildings`, `forest` and `water`; see D002 in
+`docs/REQUIREMENTS.md` for collection targets and the deterministic 1000 m spatial-block split.
+
+Keep GeoPackages and all other imagery-derived data under the git-ignored `data/` directory.
+Export the six sector boundaries privately as described in `processing/aoi/README.md`, then run
+these commands from the repository root:
+
+```bash
+python processing/scripts/load_sectors.py processing/aoi/sectors.geojson --truncate
+python processing/scripts/load_training_polygons.py data/labelling/<file>.gpkg --truncate
+python processing/scripts/validate_training_polygons.py
+```
+
+The training loader requires EPSG:32635, validates every feature before connecting to the database,
+and replaces only the same source dataset unless `--truncate` is requested. The report is read-only;
+use `--format json` for machine-readable output and `--strict-targets` to fail on collection-target
+shortfalls or unwaived empty sectors. Use `--waive-sector NAME` only with an explicit coverage-based
+justification.
+
+All maps, figures and slides must show: **"Data © AIM Space, provided for educational use in the
+ROSPIN Satellite Data Processing Masterclass 2026"** plus the relevant dataset source credit.
+Sector/AOI outputs must also credit **OpenStreetMap contributors, ODbL 1.0**. Keep all licensed
+imagery and derived data private.
+
 ## Development
 
 ```bash

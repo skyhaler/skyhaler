@@ -15,6 +15,7 @@ __pycache__/
 
 # Local data (imagery, exports, quick-looks): never commit, licence is private-only
 data/
+*.gpkg
 processing/aoi/sectors.geojson
 
 # Tooling caches
