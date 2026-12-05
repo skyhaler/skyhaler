@@ -65,24 +65,34 @@ inflates the payload (tens of thousands of polygons), and rejecting large bboxes
 `422` would block the primary city-wide view — vector tiles are the follow-up that removes
 the trade-off.
 
-**Production cost.** The endpoint is synchronous, so a city-wide request holds a
-threadpool worker for the whole build. At ~48k cells that is a couple of seconds and
-~176 MB of Python objects (one dict + Pydantic model per feature), so several users
-opening the map at once can produce memory spikes or queueing. This is acceptable for an
-early version but is worth knowing before the map goes public. Two mitigations, neither
-implemented yet:
+**Production cost (#49).** The endpoints are synchronous, so a city-wide request holds a
+threadpool worker while it is built. The table above was measured when every feature went through
+`json.loads` + a Pydantic model (~176 MB at ~48k cells). Two mitigations are in place:
 
-- **Cache the response** per `(period_id, bbox, limit, model_version)`: the data only
-  changes when the loader runs, so a short TTL cache removes almost all of the cost.
-- **Stream `ST_AsGeoJSON` straight through** instead of round-tripping each geometry
-  through `json.loads` + Pydantic re-validation (the larger fix; a follow-up issue).
+- **GeoJSON built in PostgreSQL.** Each feature is assembled by `json_build_object` +
+  `ST_AsGeoJSON` and returned as JSON text; the API only joins the strings into the
+  `FeatureCollection` and returns them as one `Response`, skipping `json.loads` and Pydantic
+  re-serialization. The response shape is unchanged and still documented by the response models.
+- **Response cache.** `/risk` and `/risk/no2` responses are cached in memory per
+  `(bbox, period_id or date range, model_version, limit)`. Before each lookup the API reads a
+  cheap fingerprint of the cell tables (`max(id)` and the relfilenode of `risk_cells`, `no2_cells`
+  and `periods`); a loader run changes it (DELETE + INSERT gives new ids, TRUNCATE a new
+  relfilenode), so the whole cache is dropped and the next request sees the new cells. The TTL is
+  a backstop. The `X-Cache` header is `HIT`, `MISS` or `BYPASS` (cache disabled, or the fingerprint
+  could not be read, in which case the response is built fresh). The cache is per worker process
+  and is configured in `backend/.env`:
+  - `RESPONSE_CACHE_TTL_SECONDS` (default `600`; `0` disables the cache)
+  - `RESPONSE_CACHE_MAX_MB` (default `256`; least recently used entries are evicted first)
+
+Vector tiles (`ST_AsMVT`) remain the long-term answer for larger areas.
 
 **NO₂ resolution.** NO₂ cells are served on the 100 m risk grid (upsampled from ~1.1 km
 Sentinel-5P pixels), so a single measurement appears as ~100 near-identical polygons. Responses are
 ordered by `no2_mol_m2` descending so a truncated response keeps the strongest values; serving NO₂
 on its native grid is a follow-up.
 
-Responses are validated with Pydantic models. Tests: mock-based unit tests plus
+Pydantic models document the responses (`/docs`); the GeoJSON endpoints return pre-built JSON
+instead of validating each feature. Tests: mock-based unit tests plus
 `test_risk_postgis.py` (enabled with `SKYHALER_TEST_DATABASE_URL`) assert the endpoints return
 real PostGIS rows.
 
