@@ -221,8 +221,9 @@ def get_no2(
     larger areas are cut to the highest NO2 values with ``truncated: true``. Cached like
     ``/risk``.
 
-    Known issue: cells are 100 m while the S5P source is ~1.1 km, so this returns
-    many near-duplicate polygons per measurement (see README).
+    Cells are the 0.01° Sentinel-5P L3 grid cells (~1.1 km), not the 100 m risk grid, so
+    a city view is a few hundred polygons with no duplicates. The L3 grid is regridded from
+    the ~3.5 x 5.5 km TROPOMI footprint, so neighbouring cells are not independent.
     """
     validate_bbox(minx, miny, maxx, maxy)
     validate_period_selection(period_id, start_date, end_date)
