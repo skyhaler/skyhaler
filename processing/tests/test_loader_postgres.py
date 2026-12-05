@@ -70,9 +70,7 @@ def _rows(sql: str, params: tuple[object, ...] = ()) -> list[tuple[object, ...]]
 def test_one_command_reloads_all_results_into_an_empty_db(tmp_path: Path):
     assert DATABASE_URL is not None
     cfg = load_config()
-    cfg = cfg.model_copy(
-        update={"risk": cfg.risk.model_copy(update={"thresholds": (0.33, 0.66)})}
-    )
+    cfg = cfg.model_copy(update={"risk": cfg.risk.model_copy(update={"thresholds": (0.33, 0.66)})})
     period = _period(tmp_path)
 
     results = run_loader(
