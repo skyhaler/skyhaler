@@ -19,6 +19,7 @@ from skyhaler_processing.loader import (
     RISK_FORMULA,
     CellGridResult,
     PeriodInput,
+    apply_bounds,
     classify_risk,
     compute_risk,
     compute_target_grid,
@@ -829,6 +830,40 @@ def test_invalid_norm_values_fall_back_and_out_of_range_values_are_clipped(
     assert got[1001] == pytest.approx(1.0)  # clipped to [0, 1]
     assert got[1002] == pytest.approx(0.0)
     assert all(0.0 <= v <= 1.0 for v in got.values())
+
+
+@pytest.mark.parametrize("bounds", [(2.0, 2.0), (3.0, 1.0)])
+def test_apply_bounds_degenerate_bounds_give_zero_without_dividing(bounds) -> None:
+    """high <= low (a constant raster) must not divide by zero; every value becomes 0."""
+    values = np.array([1.0, 2.0, 3.0, np.nan])
+    valid = np.isfinite(values)
+
+    with np.errstate(all="raise"):  # any division by zero would raise here
+        out = apply_bounds(values, valid, bounds)
+
+    assert out.tolist() == [0.0, 0.0, 0.0, 0.0]
+
+
+def test_apply_bounds_without_bounds_or_valid_values_is_zero() -> None:
+    values = np.array([1.0, 2.0])
+    assert apply_bounds(values, np.isfinite(values), None).tolist() == [0.0, 0.0]
+    assert apply_bounds(values, np.zeros(2, dtype=bool), (0.0, 1.0)).tolist() == [0.0, 0.0]
+
+
+def test_constant_coarse_no2_is_normalised_to_zero(tmp_path: Path) -> None:
+    """A constant native NO2 raster has p_low == p_high: both layers get 0, not NaN."""
+    from rasterio.transform import from_origin
+
+    period = _grid_period(
+        tmp_path, np.full((2, 2), 3e-4), from_origin(420000.0, 4925000.0, 1000.0, 1000.0)
+    )
+
+    res = _read(period, 100.0)
+
+    assert len(res.no2_rows) == 4
+    assert all(r[1] == pytest.approx(3e-4) and r[2] == 0.0 for r in res.no2_rows)
+    assert all(r[2] == 0.0 for r in res.risk_rows)
+    assert all(r[3] == pytest.approx(0.5) for r in res.risk_rows)  # risk = score
 
 
 def test_run_loader_uses_configured_default_resolution(monkeypatch):

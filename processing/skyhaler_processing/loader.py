@@ -136,15 +136,20 @@ def percentile_bounds(
 
 
 def apply_bounds(arr: Any, valid_mask: Any, bounds: tuple[float, float] | None) -> Any:
-    """Scale valid values to [0, 1] with fixed ``(low, high)`` bounds; invalid values are 0."""
+    """Scale valid values to [0, 1] with fixed ``(low, high)`` bounds; invalid values are 0.
+
+    Degenerate bounds (``high <= low``, e.g. a constant raster) give 0 everywhere instead
+    of dividing by zero, as ``normalize_array`` always did.
+    """
     import numpy as np
 
     out = np.zeros_like(arr, dtype=np.float64)
     if bounds is None or not np.any(valid_mask):
         return out
     low, high = bounds
-    if high > low:
-        out[valid_mask] = np.clip((arr[valid_mask] - low) / (high - low), 0.0, 1.0)
+    if high <= low:
+        return out
+    out[valid_mask] = np.clip((arr[valid_mask] - low) / (high - low), 0.0, 1.0)
     return out
 
 
