@@ -1,9 +1,11 @@
+from collections.abc import Callable, Hashable
 from datetime import date
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
+from app.core.cache import response_cache
 from app.database import SessionLocal
 from app.repositories.risk import RiskRepository
 from app.schemas.risk import (
@@ -37,6 +39,48 @@ def get_db():
 
 def get_repository(db: Session = Depends(get_db)) -> RiskRepository:
     return RiskRepository(db)
+
+
+def feature_collection_body(features: list[str], truncated: bool) -> bytes:
+    """Assemble the FeatureCollection from features that are already JSON text.
+
+    The shape is the one documented by ``RiskFeatureCollection`` /
+    ``No2FeatureCollection``; returning a ``Response`` skips FastAPI's re-validation and
+    re-serialization of every feature.
+    """
+    truncated_json = "true" if truncated else "false"
+    return (
+        '{"type":"FeatureCollection","features":['
+        + ",".join(features)
+        + f'],"count":{len(features)},"truncated":{truncated_json}}}'
+    ).encode()
+
+
+def cached_geojson(
+    repo: RiskRepository, key: tuple[Hashable, ...], build: Callable[[], bytes]
+) -> Response:
+    """Serve ``build()`` through the response cache.
+
+    The cache is dropped whenever the database's data version changes (a loader run), so
+    a hit never returns cells from before the last load. If the version cannot be read,
+    the cache is bypassed: without it a loader run would go unnoticed until the TTL.
+    ``X-Cache`` is ``HIT``, ``MISS`` or ``BYPASS``.
+    """
+    version = repo.get_data_version() if response_cache.enabled else None
+    if version is None:
+        return Response(build(), media_type="application/json", headers={"X-Cache": "BYPASS"})
+
+    response_cache.sync_version(version)
+    # The version is part of the key too: a request that read the cells just before a
+    # loader commit must not store them under the new version.
+    key = (version, *key)
+    body = response_cache.get(key)
+    status = "HIT"
+    if body is None:
+        body = build()
+        response_cache.set(key, body)
+        status = "MISS"
+    return Response(body, media_type="application/json", headers={"X-Cache": status})
 
 
 def validate_bbox(minx: float, miny: float, maxx: float, maxy: float) -> None:
@@ -126,23 +170,26 @@ def get_risk(
     comes back truncated to the highest-risk ``limit`` cells with ``truncated: true``.
     Clients must surface that to the user (show the top cells and ask to zoom in), not
     render an incomplete map as if it were complete.
+
+    Responses are cached per request parameters until the loader changes the data
+    (``X-Cache: HIT``/``MISS``).
     """
     validate_bbox(minx, miny, maxx, maxy)
     validate_period_selection(period_id, start_date, end_date)
-    features, truncated = repo.get_risk_features(
-        bbox=(minx, miny, maxx, maxy),
-        period_id=period_id,
-        start_date=start_date,
-        end_date=end_date,
-        model_version=model_version,
-        limit=limit,
-    )
-    return RiskFeatureCollection(
-        type="FeatureCollection",
-        features=features,
-        count=len(features),
-        truncated=truncated,
-    )
+
+    def build() -> bytes:
+        features, truncated = repo.get_risk_features(
+            bbox=(minx, miny, maxx, maxy),
+            period_id=period_id,
+            start_date=start_date,
+            end_date=end_date,
+            model_version=model_version,
+            limit=limit,
+        )
+        return feature_collection_body(features, truncated)
+
+    key = ("risk", minx, miny, maxx, maxy, period_id, start_date, end_date, model_version, limit)
+    return cached_geojson(repo, key, build)
 
 
 @router.get("/no2", response_model=No2FeatureCollection)
@@ -171,26 +218,27 @@ def get_no2(
     """NO2 cells as GeoJSON, highest NO2 first. Same period rules as ``/risk``.
 
     Truncation behaves like ``/risk``: the complete city fits at the default ``limit``,
-    larger areas are cut to the highest NO2 values with ``truncated: true``.
+    larger areas are cut to the highest NO2 values with ``truncated: true``. Cached like
+    ``/risk``.
 
     Cells are the native Sentinel-5P pixels (~1.1 km), not the 100 m risk grid, so a
     city view is a few hundred polygons and each one is a real measurement.
     """
     validate_bbox(minx, miny, maxx, maxy)
     validate_period_selection(period_id, start_date, end_date)
-    features, truncated = repo.get_no2_features(
-        bbox=(minx, miny, maxx, maxy),
-        period_id=period_id,
-        start_date=start_date,
-        end_date=end_date,
-        limit=limit,
-    )
-    return No2FeatureCollection(
-        type="FeatureCollection",
-        features=features,
-        count=len(features),
-        truncated=truncated,
-    )
+
+    def build() -> bytes:
+        features, truncated = repo.get_no2_features(
+            bbox=(minx, miny, maxx, maxy),
+            period_id=period_id,
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
+        )
+        return feature_collection_body(features, truncated)
+
+    key = ("no2", minx, miny, maxx, maxy, period_id, start_date, end_date, limit)
+    return cached_geojson(repo, key, build)
 
 
 @router.get("/point", response_model=PointRiskResponse)

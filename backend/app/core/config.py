@@ -5,6 +5,9 @@ class Settings(BaseSettings):
     APP_NAME: str = "skyhaler"
     APP_ENV: str = "development"
     API_V1_PREFIX: str = "/api/v1"
+    # Cache for /risk and /risk/no2 responses. 0 seconds (or 0 MB) disables it.
+    RESPONSE_CACHE_TTL_SECONDS: int = 600
+    RESPONSE_CACHE_MAX_MB: int = 256
 
     model_config = SettingsConfigDict(
         env_file=".env",

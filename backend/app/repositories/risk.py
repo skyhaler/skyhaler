@@ -1,4 +1,3 @@
-import json
 import math
 from datetime import date
 from typing import Any, Optional
@@ -12,12 +11,53 @@ from geoalchemy2.functions import (
     ST_MakePoint,
     ST_SetSRID,
 )
-from sqlalchemy import and_, cast, func, select
+from sqlalchemy import JSON, Text, and_, cast, func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models import No2Cell, Period, RiskCell
 
 BBox = tuple[float, float, float, float]
+
+# Cheap fingerprint of the cell tables, used to invalidate the response cache when the
+# loader runs. The loader either deletes and re-inserts a period's cells (new ids from
+# the sequence, so max(id) changes) or truncates the tables (a new relfilenode, even
+# with RESTART IDENTITY). Both are transactional, unlike pg_stat counters. max(id) is
+# an index lookup on the primary key.
+DATA_VERSION_SQL = text(
+    """
+    SELECT
+        (SELECT coalesce(max(id), 0) FROM risk_cells),
+        (SELECT coalesce(max(id), 0) FROM no2_cells),
+        (SELECT coalesce(max(id), 0) FROM periods),
+        pg_relation_filenode('risk_cells'),
+        pg_relation_filenode('no2_cells'),
+        pg_relation_filenode('periods')
+    """
+)
+
+
+def _feature_json(geom: Any, properties: dict[str, Any]) -> Any:
+    """SQL expression building one GeoJSON Feature as JSON text inside PostgreSQL.
+
+    Cast to ``Text`` so the driver hands back the string as-is (a ``json`` column would
+    be parsed into a dict, which is the round trip this avoids).
+    """
+    props: list[Any] = []
+    for name, column in properties.items():
+        props += [name, column]
+    return cast(
+        func.json_build_object(
+            "type",
+            "Feature",
+            "geometry",
+            cast(ST_AsGeoJSON(geom), JSON),
+            "properties",
+            func.json_build_object(*props),
+        ),
+        Text,
+    )
+
 
 # KNN candidates taken from the geometry GiST index before computing exact meters.
 # More than one because planar degree order and true metric order can differ on near-ties.
@@ -35,8 +75,9 @@ RADIUS_MARGIN = 1.1
 class RiskRepository:
     """Data access for risk and NO2 cells.
 
-    All geometry is converted to GeoJSON in SQL via ``ST_AsGeoJSON`` — no reliance on
-    GeoAlchemy2 private attributes.
+    Feature queries build each GeoJSON Feature in SQL (``json_build_object`` +
+    ``ST_AsGeoJSON``) and return it as JSON text, so no feature is parsed or
+    re-serialized in Python.
 
     Feature queries are ordered (most important cells first) and fetch ``limit + 1``
     rows so the caller can tell whether the result was truncated.
@@ -84,9 +125,14 @@ class RiskRepository:
             return rows[:limit], True
         return rows, False
 
-    @staticmethod
-    def _geometry(geometry_json: Optional[str]) -> dict[str, Any]:
-        return json.loads(geometry_json) if geometry_json else {}
+    def get_data_version(self) -> Optional[tuple[Any, ...]]:
+        """Fingerprint of the cell tables (see ``DATA_VERSION_SQL``); None if unavailable."""
+        try:
+            row = self.session.execute(DATA_VERSION_SQL).one()
+        except SQLAlchemyError:
+            self.session.rollback()
+            return None
+        return tuple(row)
 
     def get_risk_features(
         self,
@@ -96,11 +142,23 @@ class RiskRepository:
         end_date: Optional[date] = None,
         model_version: Optional[str] = None,
         limit: Optional[int] = None,
-    ) -> tuple[list[dict[str, Any]], bool]:
-        """Return ``(features, truncated)``, highest ``risk_value`` first."""
-        stmt = select(RiskCell, ST_AsGeoJSON(RiskCell.geom).label("geojson")).join(
-            Period, RiskCell.period_id == Period.id
+    ) -> tuple[list[str], bool]:
+        """Return ``(features, truncated)``, highest ``risk_value`` first.
+
+        Each feature is a GeoJSON Feature as a JSON string.
+        """
+        feature = _feature_json(
+            RiskCell.geom,
+            {
+                "ambrosia_score": RiskCell.ambrosia_score,
+                "no2_normalized": RiskCell.no2_normalized,
+                "risk_value": RiskCell.risk_value,
+                "risk_level": RiskCell.risk_level,
+                "model_version": RiskCell.model_version,
+                "period_id": RiskCell.period_id,
+            },
         )
+        stmt = select(feature.label("feature")).join(Period, RiskCell.period_id == Period.id)
 
         conditions = self._spatial_condition(bbox, RiskCell.geom)
         conditions += self._period_conditions(RiskCell.period_id, period_id, start_date, end_date)
@@ -113,24 +171,7 @@ class RiskRepository:
         if limit is not None:
             stmt = stmt.limit(limit + 1)
 
-        rows, truncated = self._truncate(list(self.session.execute(stmt).all()), limit)
-
-        features = [
-            {
-                "type": "Feature",
-                "geometry": self._geometry(geometry_json),
-                "properties": {
-                    "ambrosia_score": cell.ambrosia_score,
-                    "no2_normalized": cell.no2_normalized,
-                    "risk_value": cell.risk_value,
-                    "risk_level": cell.risk_level,
-                    "model_version": cell.model_version,
-                    "period_id": cell.period_id,
-                },
-            }
-            for cell, geometry_json in rows
-        ]
-        return features, truncated
+        return self._truncate(list(self.session.execute(stmt).scalars().all()), limit)
 
     def get_no2_features(
         self,
@@ -139,14 +180,21 @@ class RiskRepository:
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
         limit: Optional[int] = None,
-    ) -> tuple[list[dict[str, Any]], bool]:
+    ) -> tuple[list[str], bool]:
         """Return ``(features, truncated)``, highest ``no2_mol_m2`` first.
 
-        Cells are the native Sentinel-5P pixels (~1.1 km), one polygon per measurement.
+        Each feature is a GeoJSON Feature as a JSON string. Cells are the native
+        Sentinel-5P pixels (~1.1 km), one polygon per measurement.
         """
-        stmt = select(No2Cell, ST_AsGeoJSON(No2Cell.geom).label("geojson")).join(
-            Period, No2Cell.period_id == Period.id
+        feature = _feature_json(
+            No2Cell.geom,
+            {
+                "no2_mol_m2": No2Cell.no2_mol_m2,
+                "no2_normalized": No2Cell.no2_normalized,
+                "period_id": No2Cell.period_id,
+            },
         )
+        stmt = select(feature.label("feature")).join(Period, No2Cell.period_id == Period.id)
 
         conditions = self._spatial_condition(bbox, No2Cell.geom)
         conditions += self._period_conditions(No2Cell.period_id, period_id, start_date, end_date)
@@ -157,21 +205,7 @@ class RiskRepository:
         if limit is not None:
             stmt = stmt.limit(limit + 1)
 
-        rows, truncated = self._truncate(list(self.session.execute(stmt).all()), limit)
-
-        features = [
-            {
-                "type": "Feature",
-                "geometry": self._geometry(geometry_json),
-                "properties": {
-                    "no2_mol_m2": cell.no2_mol_m2,
-                    "no2_normalized": cell.no2_normalized,
-                    "period_id": cell.period_id,
-                },
-            }
-            for cell, geometry_json in rows
-        ]
-        return features, truncated
+        return self._truncate(list(self.session.execute(stmt).scalars().all()), limit)
 
     def get_point_risk(
         self,
