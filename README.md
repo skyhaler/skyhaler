@@ -77,10 +77,11 @@ implemented yet:
 - **Stream `ST_AsGeoJSON` straight through** instead of round-tripping each geometry
   through `json.loads` + Pydantic re-validation (the larger fix; a follow-up issue).
 
-**NO₂ resolution.** NO₂ cells are served on the 100 m risk grid (upsampled from ~1.1 km
-Sentinel-5P pixels), so a single measurement appears as ~100 near-identical polygons. Responses are
-ordered by `no2_mol_m2` descending so a truncated response keeps the strongest values; serving NO₂
-on its native grid is a follow-up.
+**NO₂ resolution.** NO₂ cells are stored on the native Sentinel-5P grid (0.01°, ~1.1 km), one
+polygon per measurement, clipped to the extent of the risk grid. Risk cells stay on the 100 m grid and
+take `no2_normalized` from the pixel that covers them; both layers use the same normalisation
+bounds, so the NO₂ legend matches the value used in the risk formula. An NO₂ raster at least as fine
+as the risk grid is still aggregated onto it. Responses are ordered by `no2_mol_m2` descending.
 
 Responses are validated with Pydantic models. Tests: mock-based unit tests plus
 `test_risk_postgis.py` (enabled with `SKYHALER_TEST_DATABASE_URL`) assert the endpoints return

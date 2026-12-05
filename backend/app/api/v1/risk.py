@@ -173,8 +173,8 @@ def get_no2(
     Truncation behaves like ``/risk``: the complete city fits at the default ``limit``,
     larger areas are cut to the highest NO2 values with ``truncated: true``.
 
-    Known issue: cells are 100 m while the S5P source is ~1.1 km, so this returns
-    many near-duplicate polygons per measurement (see README).
+    Cells are the native Sentinel-5P pixels (~1.1 km), not the 100 m risk grid, so a
+    city view is a few hundred polygons and each one is a real measurement.
     """
     validate_bbox(minx, miny, maxx, maxy)
     validate_period_selection(period_id, start_date, end_date)

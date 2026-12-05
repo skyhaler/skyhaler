@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 import types
 from datetime import date
@@ -477,6 +478,112 @@ def test_fully_masked_cell_is_dropped(tmp_path: Path, target: str) -> None:
     rows = cells.risk_rows if target == "score" else cells.no2_rows
     assert len(rows) == 3  # the masked cell is missing, the other 3 remain
     assert all(r[1] >= 0 for r in rows)
+
+
+def _coarse_no2_period(tmp_path: Path, no2: "np.ndarray", no2_transform: object, crs: str):
+    """100 m score grid (2 km x 2 km) plus an NO2 raster on a coarser grid."""
+    rasterio = pytest.importorskip("rasterio")
+    from rasterio.transform import from_origin
+
+    _write_raster(
+        tmp_path / "score.tif",
+        np.full((20, 20), 0.5),
+        from_origin(420000.0, 4925000.0, 100.0, 100.0),
+        nodata=None,
+    )
+    with rasterio.open(
+        tmp_path / "no2.tif",
+        "w",
+        driver="GTiff",
+        height=no2.shape[0],
+        width=no2.shape[1],
+        count=1,
+        dtype="float64",
+        crs=crs,
+        transform=no2_transform,
+    ) as dst:
+        dst.write(no2, 1)
+    return PeriodInput(
+        start_date=date(2025, 7, 1),
+        end_date=date(2025, 7, 10),
+        label="2025-07-01_2025-07-10",
+        score_raster=tmp_path / "score.tif",
+        no2_raster=tmp_path / "no2.tif",
+    )
+
+
+def test_coarse_no2_is_stored_on_its_native_pixels(tmp_path: Path) -> None:
+    """A 1 km NO2 raster yields one row per 1 km pixel, not ~100 rows on the 100 m grid."""
+    from rasterio.transform import from_origin
+
+    # 1 km pixels; the raster is wider than the score grid (like the buffered S5P export).
+    no2 = np.array(
+        [
+            [1e-4, 2e-4, 3e-4, 9e-4],
+            [4e-4, 5e-4, 6e-4, 9e-4],
+            [9e-4, 9e-4, 9e-4, 9e-4],
+        ]
+    )
+    period = _coarse_no2_period(
+        tmp_path, no2, from_origin(420000.0, 4925000.0, 1000.0, 1000.0), "EPSG:32635"
+    )
+
+    res = _read(period, 100.0)
+
+    assert len(res.risk_rows) == 400  # the risk grid is unchanged
+    assert sorted(r[1] for r in res.no2_rows) == pytest.approx([1e-4, 2e-4, 4e-4, 5e-4])
+    assert all(r[0].startswith("SRID=4326;POLYGON((") for r in res.no2_rows)
+
+
+def test_coarse_no2_shares_the_normalisation_of_the_risk_cells(tmp_path: Path) -> None:
+    from rasterio.transform import from_origin
+
+    no2 = np.array([[1e-4, 2e-4], [4e-4, 5e-4]])
+    period = _coarse_no2_period(
+        tmp_path, no2, from_origin(420000.0, 4925000.0, 1000.0, 1000.0), "EPSG:32635"
+    )
+
+    res = _read(period, 100.0)
+
+    risk_norms = {round(r[2], 9) for r in res.risk_rows}
+    no2_norms = {round(r[2], 9) for r in res.no2_rows}
+    assert no2_norms == risk_norms
+    assert len(res.no2_rows) == 4
+
+
+def test_coarse_no2_in_degrees_keeps_its_graticule(tmp_path: Path) -> None:
+    """S5P exports are 0.01 degree pixels in EPSG:4326; each becomes one lon/lat polygon."""
+    from pyproj import Transformer
+    from rasterio.transform import from_origin
+
+    to_lonlat = Transformer.from_crs("EPSG:32635", "EPSG:4326", always_xy=True)
+    lon, lat = to_lonlat.transform(420000.0, 4925000.0)
+    origin_lon = math.floor(lon * 100) / 100 - 0.01
+    origin_lat = math.ceil(lat * 100) / 100 + 0.01
+    no2 = np.full((6, 6), 2e-4)
+    no2[0, 0] = np.nan  # outside the score grid anyway
+    no2[2, 2] = np.nan  # a gap inside it must not become a row
+    period = _coarse_no2_period(
+        tmp_path, no2, from_origin(origin_lon, origin_lat, 0.01, 0.01), "EPSG:4326"
+    )
+
+    res = _read(period, 100.0)
+
+    assert 0 < len(res.no2_rows) < 36
+    for ewkt, value, _ in res.no2_rows:
+        coords = [
+            tuple(map(float, pair.split()))
+            for pair in ewkt.removeprefix("SRID=4326;POLYGON((").removesuffix("))").split(", ")
+        ]
+        lons = [c[0] for c in coords]
+        assert max(lons) - min(lons) == pytest.approx(0.01, abs=1e-6)
+        assert value == pytest.approx(2e-4)
+
+
+def test_no2_finer_than_the_grid_is_still_aggregated(tmp_path: Path) -> None:
+    """Only coarser NO2 is kept native; a 10 m raster still lands on the 100 m grid."""
+    cells = _run_drive_style(tmp_path, np.full((20, 20), 0.5), np.full((20, 20), 1e-4))
+    assert len(cells.no2_rows) == 4
 
 
 def test_run_loader_uses_configured_default_resolution(monkeypatch):

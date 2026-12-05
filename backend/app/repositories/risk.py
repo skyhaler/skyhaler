@@ -142,8 +142,7 @@ class RiskRepository:
     ) -> tuple[list[dict[str, Any]], bool]:
         """Return ``(features, truncated)``, highest ``no2_mol_m2`` first.
 
-        Known issue: every 100 m cell is its own polygon, so one S5P pixel (~1.1 km)
-        appears as ~100 near-identical polygons. See README.
+        Cells are the native Sentinel-5P pixels (~1.1 km), one polygon per measurement.
         """
         stmt = select(No2Cell, ST_AsGeoJSON(No2Cell.geom).label("geojson")).join(
             Period, No2Cell.period_id == Period.id

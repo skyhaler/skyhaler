@@ -121,24 +121,40 @@ def compute_risk(score: float, no2_norm: float | None, k: float) -> float:
     return float(score) * (1.0 + k * no2)
 
 
+def percentile_bounds(
+    arr: Any,
+    valid_mask: Any,
+    percentiles: tuple[float, float] = (5.0, 95.0),
+) -> tuple[float, float] | None:
+    """Return the ``(low, high)`` percentiles of the valid values, or None if none are valid."""
+    import numpy as np
+
+    if not np.any(valid_mask):
+        return None
+    low, high = (float(p) for p in np.percentile(arr[valid_mask], percentiles))
+    return low, high
+
+
+def apply_bounds(arr: Any, valid_mask: Any, bounds: tuple[float, float] | None) -> Any:
+    """Scale valid values to [0, 1] with fixed ``(low, high)`` bounds; invalid values are 0."""
+    import numpy as np
+
+    out = np.zeros_like(arr, dtype=np.float64)
+    if bounds is None or not np.any(valid_mask):
+        return out
+    low, high = bounds
+    if high > low:
+        out[valid_mask] = np.clip((arr[valid_mask] - low) / (high - low), 0.0, 1.0)
+    return out
+
+
 def normalize_array(
     arr: Any,
     valid_mask: Any,
     percentiles: tuple[float, float] = (5.0, 95.0),
 ) -> Any:
     """Scale valid values to [0, 1] using the configured percentiles."""
-    import numpy as np
-
-    out = np.zeros_like(arr, dtype=np.float64)
-    if not np.any(valid_mask):
-        return out
-    vals = arr[valid_mask]
-    low, high = (float(p) for p in np.percentile(vals, percentiles))
-    if high > low:
-        out[valid_mask] = np.clip((vals - low) / (high - low), 0.0, 1.0)
-    else:
-        out[valid_mask] = 0.0
-    return out
+    return apply_bounds(arr, valid_mask, percentile_bounds(arr, valid_mask, percentiles))
 
 
 def _valid_mask(values: Any, nodata: float | None = None) -> Any:
@@ -204,6 +220,116 @@ def _cell_polygon_ewkt(
     return f"SRID=4326;POLYGON(({coords}))"
 
 
+def _pixel_polygon_ewkt(transform: Any, col: int, row: int, transformer: Any) -> str:
+    """Polygon of one source pixel (any affine transform) as EPSG:4326 EWKT."""
+    corners = [(col, row), (col + 1, row), (col + 1, row + 1), (col, row + 1), (col, row)]
+    xs, ys = zip(*(transform @ corner for corner in corners))
+    lons, lats = transformer.transform(list(xs), list(ys))
+    coords = ", ".join(f"{lon:.7f} {lat:.7f}" for lon, lat in zip(lons, lats))
+    return f"SRID=4326;POLYGON(({coords}))"
+
+
+def _native_pixel_size_m(src: Any, metric_crs: str) -> float:
+    """Approximate source pixel size in metric_crs units (the larger of the two axes)."""
+    from rasterio.warp import calculate_default_transform
+
+    transform, _, _ = calculate_default_transform(
+        src.crs, metric_crs, src.width, src.height, *src.bounds
+    )
+    return max(abs(transform.a), abs(transform.e))
+
+
+def _window_covering(
+    src_transform: Any,
+    src_crs: Any,
+    src_width: int,
+    src_height: int,
+    metric_crs: str,
+    metric_bounds: tuple[float, float, float, float],
+) -> tuple[int, int, int, int]:
+    """Row/col range ``(row0, row1, col0, col1)`` of source pixels touching metric_bounds."""
+    from rasterio.warp import transform_bounds
+
+    left, bottom, right, top = transform_bounds(metric_crs, src_crs, *metric_bounds, densify_pts=21)
+    inverse = ~src_transform
+    cols, rows = zip(
+        *(inverse @ (x, y) for x, y in ((left, bottom), (left, top), (right, bottom), (right, top)))
+    )
+    col0 = max(0, math.floor(min(cols)))
+    col1 = min(src_width, math.ceil(max(cols)))
+    row0 = max(0, math.floor(min(rows)))
+    row1 = min(src_height, math.ceil(max(rows)))
+    return row0, row1, col0, col1
+
+
+def _native_no2_rows(
+    period: PeriodInput,
+    *,
+    metric_crs: str,
+    storage_crs: str,
+    metric_bounds: tuple[float, float, float, float],
+    norm_bounds: tuple[float, float] | None,
+) -> list[tuple[str, float, float]]:
+    """NO2 rows on the source raster's own pixels (no upsampling).
+
+    Only pixels touching the risk grid extent are kept (the S5P export is buffered beyond
+    the study area). Values are normalised with ``norm_bounds``, the same bounds used for
+    the risk cells, so the NO2 layer and ``risk_cells.no2_normalized`` share one scale. A
+    provided ``no2_norm_raster`` wins where it is valid, as on the risk grid.
+    """
+    import numpy as np
+    import rasterio
+    from pyproj import Transformer
+    from rasterio.warp import Resampling, reproject
+
+    with rasterio.open(period.no2_raster) as src:
+        if not src.crs:
+            raise ValueError(f"Raster has no CRS: {period.no2_raster}")
+        values = src.read(1).astype(np.float64)
+        valid = _valid_mask(values, src.nodata)
+        src_transform, src_crs = src.transform, src.crs
+        src_width, src_height = src.width, src.height
+
+    norm = apply_bounds(values, valid, norm_bounds)
+    if period.no2_norm_raster is not None:
+        provided = np.full(values.shape, np.nan, dtype=np.float64)
+        with rasterio.open(period.no2_norm_raster) as norm_src:
+            if not norm_src.crs:
+                raise ValueError(f"Raster has no CRS: {period.no2_norm_raster}")
+            reproject(
+                source=rasterio.band(norm_src, 1),
+                destination=provided,
+                src_transform=norm_src.transform,
+                src_crs=norm_src.crs,
+                src_nodata=norm_src.nodata if norm_src.nodata is not None else NODATA,
+                dst_transform=src_transform,
+                dst_crs=src_crs,
+                dst_nodata=np.nan,
+                resampling=Resampling.average,
+            )
+        provided_valid = _valid_mask(provided)
+        norm = np.where(provided_valid, np.clip(provided, 0.0, 1.0), norm)
+
+    row0, row1, col0, col1 = _window_covering(
+        src_transform, src_crs, src_width, src_height, metric_crs, metric_bounds
+    )
+    transformer = Transformer.from_crs(src_crs, storage_crs, always_xy=True)
+    rows: list[tuple[str, float, float]] = []
+    for row_idx in range(row0, row1):
+        for col_idx in range(col0, col1):
+            if not valid[row_idx, col_idx]:
+                continue
+            norm_val = float(norm[row_idx, col_idx])
+            rows.append(
+                (
+                    _pixel_polygon_ewkt(src_transform, col_idx, row_idx, transformer),
+                    float(values[row_idx, col_idx]),
+                    norm_val if np.isfinite(norm_val) else 0.0,
+                )
+            )
+    return rows
+
+
 def read_and_align_rasters(
     period: PeriodInput,
     *,
@@ -214,7 +340,12 @@ def read_and_align_rasters(
     normalise_percentiles: tuple[float, float],
     target_resolution_m: float | None,
 ) -> CellGridResult:
-    """Read score and NO2 rasters, align in metric_crs, and build PostGIS rows."""
+    """Read score and NO2 rasters, align in metric_crs, and build PostGIS rows.
+
+    Risk cells always use the target grid. NO2 cells use the target grid only when the
+    NO2 raster is at least as fine; a coarser raster (Sentinel-5P, ~1.1 km) is stored on
+    its own pixels instead of being repeated ~100 times on the 100 m grid.
+    """
     import numpy as np
     import rasterio
     from pyproj import Transformer
@@ -267,7 +398,8 @@ def read_and_align_rasters(
     no2_arr = _reproject_to_grid(period.no2_raster)
     no2_valid = _valid_mask(no2_arr)
 
-    no2_norm_arr = normalize_array(no2_arr, no2_valid, normalise_percentiles)
+    no2_bounds = percentile_bounds(no2_arr, no2_valid, normalise_percentiles)
+    no2_norm_arr = apply_bounds(no2_arr, no2_valid, no2_bounds)
     if period.no2_norm_raster is not None:
         provided_norm = _reproject_to_grid(period.no2_norm_raster)
         provided_valid = _valid_mask(provided_norm)
@@ -283,6 +415,11 @@ def read_and_align_rasters(
                 RuntimeWarning,
                 stacklevel=2,
             )
+
+    with rasterio.open(period.no2_raster) as no2_src:
+        no2_is_coarser = _native_pixel_size_m(no2_src, metric_crs) > max(
+            abs(dst_transform.a), abs(dst_transform.e)
+        ) * (1.0 + 1e-6)
 
     transformer = Transformer.from_crs(metric_crs, storage_crs, always_xy=True)
 
@@ -307,7 +444,7 @@ def read_and_align_rasters(
                 candidate = float(no2_norm_arr[row_idx, col_idx])
                 no2_norm_val = candidate if np.isfinite(candidate) else None
 
-            if has_no2:
+            if has_no2 and not no2_is_coarser:
                 no2_rows.append(
                     (
                         ewkt,
@@ -328,6 +465,18 @@ def read_and_align_rasters(
                         classify_risk(risk_val, thresholds),
                     )
                 )
+
+    if no2_is_coarser:
+        left, top = dst_transform.c, dst_transform.f
+        right = left + dst_transform.a * dst_width
+        bottom = top + dst_transform.e * dst_height
+        no2_rows = _native_no2_rows(
+            period,
+            metric_crs=metric_crs,
+            storage_crs=storage_crs,
+            metric_bounds=(min(left, right), min(bottom, top), max(left, right), max(bottom, top)),
+            norm_bounds=no2_bounds,
+        )
 
     return CellGridResult(risk_rows=risk_rows, no2_rows=no2_rows)
 
