@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -13,11 +15,14 @@ from skyhaler_processing.score_validation import (
     Points,
     auc,
     boyce_index,
+    metrics_payload,
     pick_window,
     rank_average,
     read_points,
     spearman,
+    store_metrics,
     validate,
+    window_year,
 )
 
 ORIGIN = (420000.0, 4925000.0)  # top-left of the synthetic 100 m score raster (EPSG:32635)
@@ -211,3 +216,137 @@ def test_every_window_of_a_scaled_score_gives_the_same_metrics(tmp_path: Path) -
 
     assert scaled["auc"] == pytest.approx(full["auc"])
     assert scaled["boyce"] == pytest.approx(full["boyce"])
+
+
+# ------------------------------------------------------------- model_runs.metrics (#25)
+
+RESULT = {
+    "window": "2023-08-11_2023-08-20",
+    "resolution_m": 100.0,
+    "points_read": 60,
+    "points_filtered_out": 5,
+    "points_outside_or_no_data": 3,
+    "presence_cells": 42,
+    "background_cells": 22000,
+    "auc": 0.71,
+    "boyce": 0.84,
+    "exclude": {"confidence": ["low"]},
+    "min_year": None,
+}
+
+
+def test_read_points_keeps_the_years_of_kept_points(tmp_path: Path) -> None:
+    path = _geojson(
+        tmp_path / "p.geojson",
+        [
+            _feature(26.1, 44.4, year=2025),
+            _feature(26.1, 44.4, year="2026"),
+            _feature(26.1, 44.4),  # no year: kept, but not counted
+            _feature(26.1, 44.4, year=2024, confidence="low"),  # filtered out
+        ],
+    )
+    points = read_points(path, exclude={"confidence": {"low"}})
+    assert len(points.lon) == 3
+    assert sorted(points.years) == [2025, 2026]
+
+
+def test_metrics_payload_has_the_api_contract_fields() -> None:
+    payload = metrics_payload(RESULT, "ragweed_pts", date(2026, 12, 6))
+    validation = payload["validation"]
+    assert {
+        key: validation[key]
+        for key in ("auc", "boyce", "n_presence", "n_background", "points_source", "evaluated_at")
+    } == {
+        "auc": 0.71,
+        "boyce": 0.84,
+        "n_presence": 42,
+        "n_background": 22000,
+        "points_source": "ragweed_pts",
+        "evaluated_at": "2026-12-06",
+    }
+    assert validation["window"] == "2023-08-11_2023-08-20"
+    assert payload["limitations"] == []  # no point years known
+    json.dumps(payload, allow_nan=False)  # storable as JSONB
+
+
+def test_metrics_payload_turns_nan_into_null() -> None:
+    payload = metrics_payload(
+        {**RESULT, "auc": float("nan"), "boyce": float("nan")}, "pts", date(2026, 12, 6)
+    )
+    assert payload["validation"]["auc"] is None
+    assert payload["validation"]["boyce"] is None
+    json.dumps(payload, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "years, expected",
+    [
+        ((2025, 2026, 2025), ["Validation points are from 2025–2026; the map is for 2023."]),
+        ((2024,), ["Validation points are from 2024; the map is for 2023."]),
+        ((2022, 2023), ["Validation points are from 2022–2023; the map is for 2023."]),
+        ((2023, 2023), []),
+        ((), []),
+    ],
+)
+def test_metrics_payload_notes_points_from_other_years(years, expected) -> None:
+    payload = metrics_payload(RESULT, "pts", date(2026, 12, 6), point_years=years)
+    assert payload["limitations"] == expected
+
+
+def test_window_year() -> None:
+    assert window_year("2023-08-11_2023-08-20") == 2023
+    assert window_year("season") is None
+
+
+DATABASE_URL = os.getenv("SKYHALER_TEST_DATABASE_URL")
+TEST_VERSION = "test-store-metrics"
+
+
+@pytest.mark.skipif(not DATABASE_URL, reason="SKYHALER_TEST_DATABASE_URL is not set")
+def test_store_metrics_merges_into_model_runs() -> None:
+    psycopg2 = pytest.importorskip("psycopg2")
+    from skyhaler_processing.loader import get_database_url
+
+    url = get_database_url(DATABASE_URL)
+
+    def _execute(sql: str, params: tuple = ()) -> list[tuple]:
+        conn = psycopg2.connect(url)
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(sql, params)
+                return cur.fetchall() if cur.description else []
+        finally:
+            conn.close()
+
+    _execute("DELETE FROM model_runs WHERE version = %s;", (TEST_VERSION,))
+    _execute(
+        "INSERT INTO model_runs (version, params, k, metrics) "
+        "VALUES (%s, '{}'::jsonb, 0.5, %s::jsonb);",
+        (TEST_VERSION, json.dumps({"other": 1, "limitations": ["old note"]})),
+    )
+    try:
+        first = metrics_payload(RESULT, "ragweed_pts", date(2026, 12, 6), point_years=(2025,))
+        store_metrics(DATABASE_URL, TEST_VERSION, first)
+        second = metrics_payload({**RESULT, "auc": 0.65}, "inat", date(2026, 12, 7))
+        store_metrics(DATABASE_URL, TEST_VERSION, second)
+
+        (metrics,) = _execute(
+            "SELECT metrics FROM model_runs WHERE version = %s;", (TEST_VERSION,)
+        )[0]
+        assert metrics["other"] == 1  # untouched
+        assert metrics["validation"]["auc"] == 0.65  # the second run replaced the first
+        assert metrics["validation"]["points_source"] == "inat"
+        assert metrics["limitations"] == []  # replaced too, not appended
+    finally:
+        _execute("DELETE FROM model_runs WHERE version = %s;", (TEST_VERSION,))
+
+
+@pytest.mark.skipif(not DATABASE_URL, reason="SKYHALER_TEST_DATABASE_URL is not set")
+def test_store_metrics_requires_a_loaded_version() -> None:
+    pytest.importorskip("psycopg2")
+    with pytest.raises(LookupError):
+        store_metrics(
+            DATABASE_URL,
+            "no-such-version",
+            metrics_payload(RESULT, "pts", date(2026, 12, 6)),
+        )

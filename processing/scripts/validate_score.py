@@ -15,6 +15,13 @@ Utilizare (din processing/):
         --exclude confidence=low
     python scripts/validate_score.py --points ../data/validation/validation_points.geojson \
         --min-year 2023 --out ../data/validation/score_validation_inat.json
+
+Cu ``--store-db``, rezultatul se scrie și în ``model_runs.metrics`` pentru ``--model-version``
+(implicit rules-v1), de unde îl citește ``GET /api/v1/model/metrics`` pentru panoul
+„About the data” (#25). O rulare nouă înlocuiește validarea salvată anterior:
+
+    python scripts/validate_score.py --points ../data/validation/ragweed_pts.geojson \
+        --exclude confidence=low --store-db --model-version rules-v1
 """
 
 from __future__ import annotations
@@ -22,14 +29,23 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 from skyhaler_processing.config import load_config
-from skyhaler_processing.score_validation import pick_window, read_points, validate
+from skyhaler_processing.score_validation import (
+    MIN_STABLE_PRESENCE,
+    metrics_payload,
+    pick_window,
+    read_points,
+    store_metrics,
+    validate,
+)
 from skyhaler_processing.validation_points import aoi_geometry
 
 DEFAULT_DATA_DIR = Path("../data/ambrosia_score")
 DEFAULT_OUT = Path("../data/validation/score_validation.json")
+DEFAULT_MODEL_VERSION = "rules-v1"
 
 
 def parse_exclude(items: list[str]) -> dict[str, set[str]]:
@@ -80,6 +96,26 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--out", type=Path, default=DEFAULT_OUT, help=f"Fișierul JSON (implicit {DEFAULT_OUT})."
     )
+    parser.add_argument(
+        "--store-db",
+        action="store_true",
+        help="Scrie rezultatul și în model_runs.metrics (pentru GET /model/metrics).",
+    )
+    parser.add_argument(
+        "--model-version",
+        default=DEFAULT_MODEL_VERSION,
+        help=f"Versiunea din model_runs pentru --store-db (implicit {DEFAULT_MODEL_VERSION}).",
+    )
+    parser.add_argument(
+        "--database-url",
+        default=None,
+        help="URL PostgreSQL pentru --store-db (implicit DATABASE_URL din mediu sau din .env).",
+    )
+    parser.add_argument(
+        "--points-source",
+        default=None,
+        help="Numele sursei punctelor afișat în panou (implicit numele fișierului, fără extensie).",
+    )
     return parser
 
 
@@ -117,12 +153,28 @@ def main(argv: list[str] | None = None) -> int:
         f"Scor mediu: {result['presence_mean_score']:.3f} la prezențe, "
         f"{result['background_mean_score']:.3f} pe fundal."
     )
-    if result["presence_cells"] < 30:
-        print("Atenție: sub 30 de celule cu prezență, cifrele sunt instabile.")
+    if result["presence_cells"] < MIN_STABLE_PRESENCE:
+        print(f"Atenție: sub {MIN_STABLE_PRESENCE} de celule cu prezență, cifrele sunt instabile.")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"Scris {args.out}")
+
+    if args.store_db:
+        payload = metrics_payload(
+            result,
+            points_source=args.points_source or args.points.stem,
+            evaluated_at=date.today(),
+            point_years=points.years,
+        )
+        try:
+            store_metrics(args.database_url, args.model_version, payload)
+        except Exception as error:  # LookupError or a psycopg2 error
+            print(f"Eroare la scrierea în baza de date: {error}")
+            return 1
+        print(f"Scris în model_runs.metrics pentru versiunea {args.model_version}.")
+        for note in payload["limitations"]:
+            print(f"Notă salvată: {note}")
     return 0
 
 

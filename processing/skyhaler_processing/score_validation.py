@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,8 @@ class Points:
     lat: list[float]
     read: int  # features in the file
     filtered_out: int  # dropped by the property filters
+    # ``year`` property of the kept points that have one (for the "points vs map year" note).
+    years: tuple[int, ...] = ()
 
 
 def read_points(
@@ -119,7 +122,7 @@ def read_points(
     """
     data = json.loads(path.read_text(encoding="utf-8"))
     features = data.get("features", [])
-    lon, lat, dropped = [], [], 0
+    lon, lat, years, dropped = [], [], [], 0
     for feature in features:
         geometry = feature.get("geometry") or {}
         if geometry.get("type") != "Point":
@@ -142,7 +145,11 @@ def read_points(
         x, y = geometry["coordinates"][:2]
         lon.append(float(x))
         lat.append(float(y))
-    return Points(lon, lat, len(features), dropped)
+        try:
+            years.append(int(props.get("year")))
+        except (TypeError, ValueError):
+            pass
+    return Points(lon, lat, len(features), dropped, tuple(years))
 
 
 def pick_window(data_dir: Path) -> Path:
@@ -248,3 +255,94 @@ def validate(
         "presence_mean_score": float(presence.mean()) if presence.size else float("nan"),
         "background_mean_score": float(background.mean()) if background.size else float("nan"),
     }
+
+
+# ------------------------------------------------------------------- model_runs.metrics
+
+# Same threshold as the API's limitation and the CLI warning.
+MIN_STABLE_PRESENCE = 30
+
+
+def _finite_or_none(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def window_year(window: str) -> int | None:
+    """Year of a ``YYYY-MM-DD_YYYY-MM-DD`` window name, None if it does not start with one."""
+    try:
+        return date.fromisoformat(window[:10]).year
+    except ValueError:
+        return None
+
+
+def metrics_payload(
+    result: dict[str, Any],
+    points_source: str,
+    evaluated_at: date,
+    point_years: tuple[int, ...] = (),
+) -> dict[str, Any]:
+    """What ``--store-db`` merges into ``model_runs.metrics`` (read by ``GET /model/metrics``).
+
+    ``validation`` holds the fields of the API contract (``auc``, ``boyce``, ``n_presence``,
+    ``n_background``, ``points_source``, ``evaluated_at``) plus provenance the API ignores.
+    Undefined metrics (NaN) become ``null``: JSONB has no NaN. ``limitations`` carries notes
+    that only the validation run knows, e.g. points from other years than the map.
+    """
+    validation = {
+        "auc": _finite_or_none(result.get("auc")),
+        "boyce": _finite_or_none(result.get("boyce")),
+        "n_presence": int(result["presence_cells"]),
+        "n_background": int(result["background_cells"]),
+        "points_source": points_source,
+        "evaluated_at": evaluated_at.isoformat(),
+        # Provenance (not part of the API response).
+        "window": result.get("window"),
+        "resolution_m": result.get("resolution_m"),
+        "points_read": result.get("points_read"),
+        "points_filtered_out": result.get("points_filtered_out"),
+        "points_outside_or_no_data": result.get("points_outside_or_no_data"),
+        "exclude": result.get("exclude", {}),
+        "min_year": result.get("min_year"),
+    }
+
+    limitations: list[str] = []
+    map_year = window_year(str(result.get("window") or ""))
+    if point_years and map_year is not None:
+        first, last = min(point_years), max(point_years)
+        if (first, last) != (map_year, map_year):
+            span = str(first) if first == last else f"{first}–{last}"
+            limitations.append(f"Validation points are from {span}; the map is for {map_year}.")
+    return {"validation": validation, "limitations": limitations}
+
+
+def store_metrics(database_url: str, model_version: str, payload: dict[str, Any]) -> None:
+    """Merge ``payload`` into ``model_runs.metrics`` of ``model_version``.
+
+    Only the top-level keys of ``payload`` (``validation``, ``limitations``) are replaced;
+    other keys in ``metrics`` stay. The row must exist: the loader creates it, so run
+    ``load_results.py`` for the version first.
+    """
+    import psycopg2
+
+    from skyhaler_processing.loader import get_database_url
+
+    body = json.dumps(payload, allow_nan=False, ensure_ascii=False)
+    conn = psycopg2.connect(get_database_url(database_url))
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE model_runs SET metrics = coalesce(metrics, '{}'::jsonb) || %s::jsonb "
+                "WHERE version = %s;",
+                (body, model_version),
+            )
+            if cur.rowcount == 0:
+                raise LookupError(
+                    f"model_runs nu are versiunea '{model_version}'; "
+                    "rulează întâi load_results.py --model-version " + model_version
+                )
+    finally:
+        conn.close()

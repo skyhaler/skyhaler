@@ -217,6 +217,20 @@ points are from 2025-2026 while the map is 2023, so the figures measure how well
 predicts later reports. With presence-background data the AUC ceiling is below 1; fewer than ~30
 presence cells give unstable figures (the script warns).
 
+**Show the figures in the app (task #25).** `--store-db` also writes the result into
+`model_runs.metrics` of `--model-version` (default `rules-v1`), where `GET /api/v1/model/metrics`
+reads it for the "About the data" panel. The database comes from `--database-url`, or
+`DATABASE_URL` from the environment or `.env`; the version must already be loaded
+(`load_results.py`). The `validation` and `limitations` keys are replaced on every run, so the
+panel shows the last validation stored. `--points-source` names the points in the panel (default:
+the file name without extension). When the points have a `year` property, a note such as
+"Validation points are from 2025–2026; the map is for 2023." is stored with the figures.
+
+```bash
+python scripts/validate_score.py --points ../data/validation/ragweed_pts.geojson \
+    --exclude confidence=low --store-db --model-version rules-v1
+```
+
 ## PostGIS loader (task #18)
 
 `scripts/load_results.py` reads the score/NO2 rasters, reprojects them onto the shared, snapped
