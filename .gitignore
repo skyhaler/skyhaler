@@ -17,6 +17,7 @@ __pycache__/
 data/
 *.gpkg
 processing/aoi/sectors.geojson
+!frontend/src/data/
 
 # Tooling caches
 .pytest_cache/

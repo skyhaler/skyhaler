@@ -1,0 +1,230 @@
+import { useEffect, useState } from 'react';
+import { PLACE_OPTIONS, RISK_META, places } from '../data/bucharestData';
+import { formatDistanceMeters, getPeriod, isInsideBucharest } from '../utils/geoUtils';
+
+export default function MapPanels({
+  selectedPoint, riskLevel, no2Info, nearestHR, layers, setLayers, dataMode,
+  onToggleDataMode, periodIndex, onChangePeriod, season, onChangeSeason,
+  realData, onSelectLocation, mapRef, showToast,
+}) {
+  const [searchValue, setSearchValue] = useState(`${selectedPoint.name}, Bucharest`);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [locating, setLocating] = useState(false);
+
+  useEffect(() => {
+    setSearchValue(
+      selectedPoint.name !== 'Selected point'
+        ? `${selectedPoint.name}, Bucharest`
+        : `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}`
+    );
+  }, [selectedPoint]);
+
+  const handleSearch = () => {
+    const raw = searchValue.trim().toLowerCase();
+    const key = Object.keys(places).find((k) => raw.includes(k));
+    if (key) {
+      const p = places[key];
+      onSelectLocation({ lat: p.lat, lng: p.lng }, p.label, p.sector, true);
+      return;
+    }
+    const coordMatch = raw.match(/^(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)$/);
+    if (coordMatch) {
+      onSelectLocation({ lat: +coordMatch[1], lng: +coordMatch[2] }, null, null, true);
+      return;
+    }
+    showToast('Try Titan, Drumul Taberei, Militari, Pipera, Cotroceni, Piața Unirii, or click the map.');
+  };
+
+  const requestUserLocation = () => {
+    if (!('geolocation' in navigator)) {
+      showToast('Location not supported by this browser — click anywhere on the map.');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocating(false);
+        const latlng = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        onSelectLocation(latlng, 'Current location', null, true);
+        showToast(`Centered on your current location (${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}).`);
+      },
+      (err) => {
+        setLocating(false);
+        if (err?.code === 1) showToast('Location permission denied — click anywhere on the map.');
+        else if (err?.code === 3) showToast('Location request timed out — click anywhere on the map.');
+        else showToast('Could not detect your location — click anywhere on the map.');
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+    );
+  };
+
+  const isReal = dataMode === 'real';
+  const hasRealFeed = realData.ambrosiaHotspots.length > 0 || realData.no2Zones.length > 0;
+  const period = getPeriod(periodIndex);
+  const inBucharest = isInsideBucharest(selectedPoint);
+  const riskInfo = RISK_META[riskLevel];
+
+  const modeTag = isReal
+    ? hasRealFeed ? 'live data' : 'live data (awaiting feed)'
+    : `${period.label} · real data`;
+
+  const subtitle = !inBucharest
+    ? `Outside Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}`
+    : selectedPoint.name !== 'Selected point'
+      ? `${selectedPoint.sector} · ${modeTag}`
+      : `Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)} · ${isReal ? 'live data' : 'real data'}`;
+
+  return (
+    <div id="mapUI">
+      <button className="mobile-controls-toggle" aria-expanded={mobileOpen} onClick={() => setMobileOpen((o) => !o)}>
+        {mobileOpen ? '✕ Close Layers' : '☰ Layers & Search'}
+      </button>
+
+      <aside className={`panel left ${mobileOpen ? 'mobile-open' : ''}`}>
+        <label className="label" htmlFor="location">Location</label>
+        <div className="searchwrap">
+          <span className="searchicon" aria-hidden="true">⌕</span>
+          <input
+            id="location"
+            list="places"
+            placeholder="Search Bucharest neighbourhood"
+            value={searchValue}
+            onChange={(e) => setSearchValue(e.target.value)}
+            onBlur={handleSearch}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); handleSearch(); } }}
+          />
+          <datalist id="places">
+            {PLACE_OPTIONS.map((opt) => <option key={opt} value={opt} />)}
+          </datalist>
+        </div>
+
+        <button className="loc-btn" type="button" disabled={locating} onClick={requestUserLocation}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+            <circle cx="12" cy="12" r="7" strokeOpacity="0.45" />
+          </svg>
+          <span>{locating ? 'Locating…' : 'Use my current location'}</span>
+        </button>
+        <p className="hint">Click any point on the map or use your current location to inspect risk.</p>
+
+        <div className="label">Layers</div>
+        <label className="checkline">
+          <input type="checkbox" checked={layers.s2} onChange={(e) => setLayers((prev) => ({ ...prev, s2: e.target.checked }))} />
+          <span>Ambrosia hotspots</span>
+          <span className="layer-dot" style={{ background: '#f0843c' }} />
+        </label>
+        <label className="checkline">
+          <input type="checkbox" checked={layers.s5p} onChange={(e) => setLayers((prev) => ({ ...prev, s5p: e.target.checked }))} />
+          <span>NO₂ air quality</span>
+          <span className="layer-dot" style={{ background: '#9b6cf2' }} />
+        </label>
+
+        <div className="label" style={{ marginTop: 16 }}>Season view</div>
+        <div className="segment" role="group" aria-label="Season view">
+          <button className={season === 'today' ? 'active' : ''} onClick={() => onChangeSeason('today')}>Today</button>
+          <button className={season === 'peak' ? 'active' : ''} onClick={() => onChangeSeason('peak')}>Peak zones</button>
+        </div>
+        <p className="hint" style={{ margin: '8px 0 14px' }}>Peak zones show where risk is usually highest in August–September.</p>
+
+        <div className="label">Pollen risk</div>
+        <div className="legend" aria-hidden="true" />
+        <div className="legendlabels"><span>Low</span><span>Moderate</span><span>High</span><span>Very high</span></div>
+
+        <div className={`no2-legend-wrap ${layers.s5p ? 'visible' : ''}`}>
+          <div className="label" style={{ marginBottom: 4 }}>NO₂ air quality</div>
+          <div className="legend no2-legend" aria-hidden="true" />
+          <div className="legendlabels"><span>Low</span><span>Moderate</span><span>Elevated</span><span>High</span></div>
+        </div>
+      </aside>
+
+      <aside className="panel right" aria-live="polite">
+        <div>
+          <div className="micro">Selected location</div>
+          <h2>{selectedPoint.name}</h2>
+          <p className="sub">{subtitle}</p>
+        </div>
+
+        <div className={`risk level-${riskLevel}`}>
+          <small>Ambrosia pollen risk</small>
+          <div className="riskstrong">{riskInfo.label}</div>
+          <div className="riskbars">
+            {[1, 2, 3, 4].map((i) => <span key={i} className={riskLevel > 0 && i <= riskLevel ? 'on' : ''} />)}
+          </div>
+          <p className="risk-guidance">
+            {!inBucharest ? 'Outside Bucharest coverage area — no ambrosia or air quality data available.' : riskInfo.guidance}
+          </p>
+        </div>
+
+        <div className="nearest-card">
+          <div className="nearest-head">
+            <span>Nearest high-risk area</span>
+            <span className={`nearest-dist ${nearestHR.inside ? 'inside' : ''}`}>
+              {nearestHR.status === 'no-data' && '—'}
+              {nearestHR.status === 'none-in-period' && 'None'}
+              {nearestHR.status === 'ok' && (nearestHR.inside ? 'Inside zone' : formatDistanceMeters(nearestHR.edgeDistM))}
+            </span>
+          </div>
+          <div className="nearest-sub">
+            <span>
+              {nearestHR.status === 'no-data' && 'No live high-risk areas loaded'}
+              {nearestHR.status === 'none-in-period' && `No high-risk areas in ${period.label}`}
+              {nearestHR.status === 'ok' && (nearestHR.inside
+                ? <><b>{nearestHR.name}</b> · {formatDistanceMeters(nearestHR.centerDistM)} to center</>
+                : <>to <b>{nearestHR.name}</b> ({nearestHR.effSev === 4 ? 'Very high' : 'High'})</>)}
+            </span>
+          </div>
+        </div>
+
+        <div id="aqsection">
+          <div className="cardtitle">Air quality</div>
+          <div className="aq-header"><span>NO₂ (Sentinel-5P)</span><b>{no2Info.label}</b></div>
+          <div className="aqbar">
+            <div className="aqbar-fill" style={{ width: `${no2Info.pct}%`, backgroundColor: no2Info.color }} />
+          </div>
+        </div>
+
+        <div className="fine">
+          {isReal
+            ? 'Live data mode: connect live feeds via window.SkyhalerAPI.setRealData(...). Not medical advice.'
+            : '*Real data snapshot. Not live measurements or medical advice.'}
+        </div>
+      </aside>
+
+      <div className="map-actions">
+        <button aria-label="Zoom in" title="Zoom in" onClick={() => mapRef.current?.zoomIn()}>+</button>
+        <button aria-label="Zoom out" title="Zoom out" onClick={() => mapRef.current?.zoomOut()}>−</button>
+        <button aria-label="Use my current location" title="Use my current location" onClick={requestUserLocation}>◎</button>
+        <button aria-label="Recenter on Bucharest" title="Recenter on Bucharest" onClick={() => mapRef.current?.reset()}>⌖</button>
+      </div>
+
+      <div className={`period-slider-card ${isReal ? 'is-hidden' : ''}`} aria-label="Sentinel-2 period selector">
+        <div className="period-slider-head">
+          <span className="period-slider-title">Period</span>
+          <span className="period-slider-value">{period.label}</span>
+        </div>
+        <input
+          className="period-slider-input"
+          type="range" min="0" max="5" step="1" value={periodIndex}
+          onChange={(e) => onChangePeriod(Number(e.target.value), false)}
+          onMouseUp={(e) => onChangePeriod(Number(e.target.value), true)}
+          onTouchEnd={(e) => onChangePeriod(Number(e.target.value), true)}
+        />
+        <div className="period-slider-ticks" aria-hidden="true">
+          <span>Jun</span><span>Jul</span><span>Aug</span><span>Peak</span><span>Sep</span><span>Oct</span>
+        </div>
+      </div>
+
+      <div className="bottomleft">
+        <button className={`chip-btn ${isReal ? 'real' : 'illustrative'}`} type="button" aria-pressed={isReal} onClick={onToggleDataMode}>
+          <span className="mode-dot" aria-hidden="true" />
+          <span>{isReal ? 'Live data' : 'Real data'}</span>
+          <span className="mode-swap" aria-hidden="true">⇄</span>
+        </button>
+        <span className="chip">Sentinel-2 · Sentinel-5P</span>
+      </div>
+
+      <div className="hintpill">Click map to set your location · drag to explore</div>
+    </div>
+  );
+}
