@@ -48,11 +48,9 @@ export:
   quicklook_dir: ../data/quicklook # Local visual-check output (data/ is git-ignored)
 
 risk:
-  k: 0.5 # Multiplier strength in risk = score * (1 + k * no2_norm); risk lies in [0, 1 + k]
-  thresholds: [0.33, 0.66] # Class breaks: < 0.33 low, 0.33-0.66 medium, >= 0.66 high
-  # Formula the breaks above were calibrated on. Keep "additive" until they are
-  # recalibrated with scripts/suggest_thresholds.py; the loader warns while they differ.
-  thresholds_calibrated_for: additive
+  k: 0.5 # Multiplier strength in risk = score * (1 + k * no2_norm); risk lies in [0, 1 + k]; rationale: docs/REQUIREMENTS.md section 9.5
+  thresholds: [0.0745, 0.4175] # p50 and p90 of risk_value (cells with score > 0, all 2023 windows, rules-v1): < 0.0745 low, 0.0745-0.4175 medium, >= 0.4175 high
+  thresholds_calibrated_for: multiplicative_amplifier # Formula the breaks were calibrated on; the loader warns while it differs
   resolution_m: 100 # Cell size used by the DB loader when aggregating rasters; 0 = native
 
 vhr:

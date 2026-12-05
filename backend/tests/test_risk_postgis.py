@@ -485,3 +485,50 @@ def test_point_model_version_scopes_cell_and_distance(seeded_db: int) -> None:
     default = client.get("/api/v1/risk/point", params=params).json()
     assert default["model_version"] == "v3"
     assert default["nearest_high_risk_m"] is None
+
+
+def test_risk_features_built_in_sql_match_the_schema(seeded_db: int) -> None:
+    """The GeoJSON assembled by PostgreSQL has exactly the documented feature shape."""
+    client = TestClient(app)
+    response = client.get("/api/v1/risk", params={**BOTH_BBOX, "period_id": seeded_db})
+    assert response.status_code == 200
+    high, low = response.json()["features"]
+    assert high["type"] == "Feature"
+    assert high["geometry"]["type"] == "Polygon"
+    assert high["geometry"]["coordinates"][0][0] == [26, 44.4]
+    assert high["properties"] == {
+        "ambrosia_score": 0.7,
+        "no2_normalized": 0.5,
+        "risk_value": 0.875,
+        "risk_level": "high",
+        "model_version": "v2",
+        "period_id": seeded_db,
+    }
+    assert low["properties"]["no2_normalized"] is None
+
+
+def test_cached_response_is_dropped_after_new_cells_are_loaded(seeded_db: int) -> None:
+    """Loader-style DELETE + INSERT changes the data version, so the cache cannot go stale."""
+    client = TestClient(app)
+    params = {**BOTH_BBOX, "period_id": seeded_db}
+
+    first = client.get("/api/v1/risk", params=params)
+    assert first.headers["x-cache"] == "MISS"
+    assert client.get("/api/v1/risk", params=params).headers["x-cache"] == "HIT"
+
+    url = DATABASE_URL.replace("+psycopg2", "")
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM risk_cells WHERE period_id = %s;", (seeded_db,))
+            cur.execute(
+                "INSERT INTO risk_cells "
+                "(geom, period_id, ambrosia_score, no2_normalized, "
+                "risk_value, risk_level, model_version) VALUES "
+                f"({_geom(CELL_POLYGON)}, {seeded_db}, 0.1, NULL, 0.1, 'low', 'v2');"
+            )
+        conn.commit()
+
+    after = client.get("/api/v1/risk", params=params)
+    assert after.headers["x-cache"] == "MISS"
+    assert after.json()["count"] == 1
+    assert after.json()["features"][0]["properties"]["risk_level"] == "low"

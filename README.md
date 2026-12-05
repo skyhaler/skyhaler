@@ -5,16 +5,26 @@
 Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoints are under
 `/api/v1`:
 
-| Endpoint | Description |
-|----------|-------------|
-| `GET /risk/periods` | Available periods: `id`, `start_date`, `end_date`, `label`, `kind` (`decade` or `season`) |
-| `GET /risk/layers` | Available layers (`risk`, `no2`) |
-| `GET /risk?minx=&miny=&maxx=&maxy=&period_id=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, highest `risk_value` first |
-| `GET /risk/no2?minx=&miny=&maxx=&maxy=&period_id=&limit=` | NO₂ cells as GeoJSON `FeatureCollection`, highest `no2_mol_m2` first |
-| `GET /risk/point?lon=&lat=&period_id=&model_version=` | Risk at a point: level, value, scores and distance to the nearest high-risk cell |
+| Endpoint                                                             | Description                                                                               |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `GET /risk/periods`                                                  | Available periods: `id`, `start_date`, `end_date`, `label`, `kind` (`decade` or `season`) |
+| `GET /risk/layers`                                                   | Available layers (`risk`, `no2`)                                                          |
+| `GET /risk?minx=&miny=&maxx=&maxy=&period_id=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, highest `risk_value` first                     |
+| `GET /risk/no2?minx=&miny=&maxx=&maxy=&period_id=&limit=`            | NO₂ cells as GeoJSON `FeatureCollection`, highest `no2_mol_m2` first                      |
+| `GET /risk/point?lon=&lat=&period_id=&model_version=`                | Risk at a point: level, value, scores and distance to the nearest high-risk cell          |
+| `GET /model/metrics?model_version=`                                  | Model card for the "About the data" panel (#25): formula, sources, validation             |
 
 `minx`/`miny`/`maxx`/`maxy` are required and define the bounding box. Spatial filtering uses
 PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with `ST_AsGeoJSON`.
+
+**Model metrics.** `/model/metrics` describes one model version (default: the most recently
+created `model_runs` row): `formula` (name, expression, `k`, thresholds, levels), `sources`
+(Sentinel-2/1/5P and the risk grid, with resolutions in meters), `coverage` (periods, date range
+and number of risk cells loaded for the version), `validation` (AUC, Boyce, presence/background
+counts; `null` until `processing/scripts/validate_score.py --store-db` has run) and
+`limitations` (strings, always ending with "Not medical advice."). An unknown version, or an
+empty `model_runs` table, returns `404`. The response shape is the contract used by the
+frontend's About panel: change both together.
 
 **Point lookup.** `/risk/point` returns the cell covering `lon`/`lat` plus
 `nearest_high_risk_m`, the distance in meters to the nearest `risk_level = "high"` cell in the
@@ -52,10 +62,10 @@ loader writes the raster's full extent — GEE clipping produces a rectangular r
 an AOI polygon clip). The default `limit` is `50000`: the complete Bucharest map arrives
 in a single request either way. Measured against a 220×220 stand-in (48,400 cells):
 
-| Cells | GeoJSON | gzipped | server time | peak memory |
-|-------|---------|---------|-------------|-------------|
-| ~26k (city bbox) | 7.4 MB | 650 KB | 2.1 s | 95 MB |
-| ~48k (full rectangle) | 14 MB | 1.2 MB | 2.4 s | 176 MB |
+| Cells                 | GeoJSON | gzipped | server time | peak memory |
+| --------------------- | ------- | ------- | ----------- | ----------- |
+| ~26k (city bbox)      | 7.4 MB  | 650 KB  | 2.1 s       | 95 MB       |
+| ~48k (full rectangle) | 14 MB   | 1.2 MB  | 2.4 s       | 176 MB      |
 
 Anything larger (a regional bbox) is cut to the highest-ranked `limit` cells and flagged
 with `truncated: true`; `limit` is capped at `50000`. When `truncated` is true the
@@ -65,24 +75,43 @@ inflates the payload (tens of thousands of polygons), and rejecting large bboxes
 `422` would block the primary city-wide view — vector tiles are the follow-up that removes
 the trade-off.
 
-**Production cost.** The endpoint is synchronous, so a city-wide request holds a
-threadpool worker for the whole build. At ~48k cells that is a couple of seconds and
-~176 MB of Python objects (one dict + Pydantic model per feature), so several users
-opening the map at once can produce memory spikes or queueing. This is acceptable for an
-early version but is worth knowing before the map goes public. Two mitigations, neither
-implemented yet:
+**Production cost (#49).** The endpoints are synchronous, so a city-wide request holds a
+threadpool worker while it is built. The table above was measured when every feature went through
+`json.loads` + a Pydantic model (~176 MB at ~48k cells). Two mitigations are in place:
 
-- **Cache the response** per `(period_id, bbox, limit, model_version)`: the data only
-  changes when the loader runs, so a short TTL cache removes almost all of the cost.
-- **Stream `ST_AsGeoJSON` straight through** instead of round-tripping each geometry
-  through `json.loads` + Pydantic re-validation (the larger fix; a follow-up issue).
+- **GeoJSON built in PostgreSQL.** Each feature is assembled by `json_build_object` +
+  `ST_AsGeoJSON` and returned as JSON text; the API only joins the strings into the
+  `FeatureCollection` and returns them as one `Response`, skipping `json.loads` and Pydantic
+  re-serialization. The response shape is unchanged and still documented by the response models.
+- **Response cache.** `/risk` and `/risk/no2` responses are cached in memory per
+  `(bbox, period_id or date range, model_version, limit)`. Before each lookup the API reads a
+  cheap fingerprint of the cell tables (`max(id)` and the relfilenode of `risk_cells`, `no2_cells`
+  and `periods`); a loader run changes it (DELETE + INSERT gives new ids, TRUNCATE a new
+  relfilenode), so the whole cache is dropped and the next request sees the new cells. The TTL is
+  a backstop. The `X-Cache` header is `HIT`, `MISS` or `BYPASS` (cache disabled, or the fingerprint
+  could not be read, in which case the response is built fresh). The cache is per worker process
+  and is configured in `backend/.env`:
+  - `RESPONSE_CACHE_TTL_SECONDS` (default `600`; `0` disables the cache)
+  - `RESPONSE_CACHE_MAX_MB` (default `256`; least recently used entries are evicted first)
 
-**NO₂ resolution.** NO₂ cells are served on the 100 m risk grid (upsampled from ~1.1 km
-Sentinel-5P pixels), so a single measurement appears as ~100 near-identical polygons. Responses are
-ordered by `no2_mol_m2` descending so a truncated response keeps the strongest values; serving NO₂
-on its native grid is a follow-up.
+Vector tiles (`ST_AsMVT`) remain the long-term answer for larger areas.
 
-Responses are validated with Pydantic models. Tests: mock-based unit tests plus
+**NO₂ resolution.** NO₂ cells are stored on the grid of the exported Sentinel-5P product: the
+0.01° Level-3 grid (~1.1 km), one polygon per grid cell. This grid is not the instrument's
+resolution: the TROPOMI ground pixel is about 3.5 × 5.5 km and the L3 product is already regridded,
+so neighbouring cells are not independent measurements. "Native" in the code means this L3 grid,
+as opposed to the 100 m risk grid. Cells are kept whole, never cut to the study area: a cell is
+stored only if it overlaps the risk grid extent with a positive area (exact test in the metric
+CRS; cells that only touch its edge are dropped), so the 10 km export buffer never reaches the
+database. Risk cells stay on the 100 m grid and take
+`no2_normalized` from the pixel that covers them; both layers use the same normalisation bounds,
+so the NO₂ legend matches the value used in the risk formula. An NO₂ raster at least as fine
+as the risk grid is still aggregated onto it. Responses are ordered by `no2_mol_m2` descending.
+After deploying this change, re-run the loader for every period: cells loaded earlier stay on the
+100 m grid until their period is reloaded.
+
+Pydantic models document the responses (`/docs`); the GeoJSON endpoints return pre-built JSON
+instead of validating each feature. Tests: mock-based unit tests plus
 `test_risk_postgis.py` (enabled with `SKYHALER_TEST_DATABASE_URL`) assert the endpoints return
 real PostGIS rows.
 
@@ -127,7 +156,7 @@ duplicating them.
 ```text
 data/results/
   2025-07-01_2025-07-10/
-    score.tif            # Ambrosia score raster (0..1)
+    score.tif            # Ambrosia score raster (0..1): model output or the rule-based fallback
     no2.tif              # TROPOMI NO2 (mol/m2)
     no2_normalized.tif   # Optional: pre-normalized NO2 (0..1)
     risk.tif             # Optional, ignored: pre-computed with the old formula
@@ -139,8 +168,10 @@ data/results/
   `processing/config.yaml`; pass `0` for native resolution). Cells are snapped to a shared grid, so
   periods line up cell for cell.
 - `--truncate` / `--reset`: truncate `risk_cells`, `no2_cells`, and `periods` before loading.
-- `--model-version`: model version stored in `model_runs` and `risk_cells` (default: `v2`). Reusing a
-  version that was computed with a different `risk_formula` raises instead of overwriting it.
+- `--model-version`: model version stored in `model_runs` and `risk_cells` (default: `v2`;
+  `rules-v1` for the rule-based fallback score of `processing/scripts/compute_ambrosia_score.py`).
+  Reusing a version that was computed with a different `risk_formula` raises instead of
+  overwriting it.
 - `--database-url`: override `DATABASE_URL` (defaults to `.env` / `POSTGRES_*`). Both
   `postgresql://` and SQLAlchemy's `postgresql+psycopg2://` are accepted.
 
