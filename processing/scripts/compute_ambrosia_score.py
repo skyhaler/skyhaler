@@ -1,3 +1,14 @@
+"""Calculează ambrosia_score pe bază de reguli (issue #17) pentru tot sezonul.
+
+Regulile: teren virgin/abandonat, NDVI mare la sfârșitul sezonului și niciun semnal de cosire
+în Sentinel-1. Citește compozitele Sentinel-2 (și, opțional, Sentinel-1) exportate ca GeoTIFF
+și scrie ``<out-dir>/<YYYY-MM-DD_YYYY-MM-DD>/score.tif`` pentru fiecare decadă, adică
+aranjamentul pe care îl așteaptă ``scripts/load_results.py --data-dir`` (are nevoie și de
+``no2.tif`` în fiecare folder, de adăugat separat); rezultatul poate
+înlocui ieșirea modelului (``--model-version rules-v1``). Pragurile sunt valori de pornire (vezi
+``skyhaler_processing/ambrosia_rules.py``), de verificat cu poligoanele din #14.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -95,7 +106,9 @@ def main(argv: list[str] | None = None) -> int:
     for label, weight, path in stats["windows"]:
         print(f"  {label}: greutate {weight:.2f} -> {path}")
     print(
-        f"Gata ({ambrosia_rules.RULES_VERSION}). Încarcă cu: load_results.py "
+        f"Gata ({ambrosia_rules.RULES_VERSION}). Pentru încărcare, copiază exportul S5P "
+        f"ca no2.tif lângă fiecare score.tif din {args.out_dir} (loader-ul cere ambele "
+        f"fișiere în fiecare folder de perioadă), apoi rulează: load_results.py "
         f"--data-dir {args.out_dir} --model-version {ambrosia_rules.RULES_VERSION}"
     )
     return 0
