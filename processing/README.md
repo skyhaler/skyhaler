@@ -171,7 +171,8 @@ labels. Label well inside objects, leaving an inner buffer of 3–5 m from objec
 across sectors where VHR coverage allows, and avoid mixing incompatible seasons. Fill every
 `label`, `source_image`, `acquired_on` and `labelled_by` field. Allowed labels are `ruderal`,
 `lawn`, `crops`, `bare_soil`, `buildings`, `forest` and `water`; see D002 in
-`docs/REQUIREMENTS.md` for collection targets and the deterministic 1000 m spatial-block split.
+`docs/REQUIREMENTS.md` for collection targets and the deterministic cost-based 1000 m
+spatial-block split.
 
 Keep GeoPackages and all other imagery-derived data under the git-ignored `data/` directory.
 Export the six sector boundaries privately as described in `processing/aoi/README.md`, then run
@@ -179,15 +180,22 @@ these commands from the repository root:
 
 ```bash
 python processing/scripts/load_sectors.py processing/aoi/sectors.geojson --truncate
-python processing/scripts/load_training_polygons.py data/labelling/<file>.gpkg --truncate
+python processing/scripts/load_training_polygons.py data/labelling/*.gpkg --truncate
 python processing/scripts/validate_training_polygons.py
 ```
 
-The training loader requires EPSG:32635, validates every feature before connecting to the database,
-and replaces only the same source dataset unless `--truncate` is requested. The report is read-only;
-use `--format json` for machine-readable output and `--strict-targets` to fail on collection-target
-shortfalls or unwaived empty sectors. Use `--waive-sector NAME` only with an explicit coverage-based
-justification.
+The training loader accepts one or more GeoPackages. **Load every labeller's file together in the
+same run:** `source_dataset` is the file stem (duplicate stems are refused), and the 1000 m blocks
+plus the train/test split are computed over the union of all files, never per file. Each run
+rebuilds `training_polygons` from exactly the files given in one transaction, so always pass the
+full set even when only one file changed. `--source-dataset` is allowed only with a single file.
+The independent ~10% second-labelling file is a review artefact and must **not** be passed to this
+loader, so keep it outside `data/labelling/` or exclude it from the glob.
+
+The loader requires EPSG:32635, flattens 3D geometries to 2D, and validates every feature before
+connecting to the database. The report is read-only; use `--format json` for machine-readable output
+and `--strict-targets` to fail on collection-target shortfalls or unwaived empty sectors. Use
+`--waive-sector NAME` only with an explicit coverage-based justification.
 
 All maps, figures and slides must show: **"Data © AIM Space, provided for educational use in the
 ROSPIN Satellite Data Processing Masterclass 2026"** plus the relevant dataset source credit.

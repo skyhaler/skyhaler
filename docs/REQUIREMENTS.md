@@ -93,10 +93,14 @@ confused with ruderal.
 
 #### Split
 
-Use polygon centroids in EPSG:32635 to assign polygons to 1000 m spatial blocks. Assign each
-whole block to train or test with target test fraction 0.30 and deterministic seed 14; never
-split polygons from one block between train and test. Although labels are attached to individual
-polygons, evaluation remains honest by area rather than by an independent polygon-wise split.
+Use polygon centroids in EPSG:32635 to assign polygons to 1000 m spatial blocks. Compute the
+split over the **union of every labeller's GeoPackage loaded in the same run**, never per file.
+Assign each whole block to train or test with target test fraction 0.30 and deterministic seed 14;
+never split polygons from one block between train and test. Precompute the per-label test target
+(`0.30 × label total`), order blocks by descending polygon count with the seed-14 shuffle breaking
+ties, and assign a block to test only when that lowers the total squared relative deviation from
+the per-label targets. Although labels are attached to individual polygons, evaluation remains
+honest by area rather than by an independent polygon-wise split.
 
 #### Sectors, provenance and independent review
 
@@ -106,8 +110,10 @@ Pleiades alone covers about 16%). Judge sector spread against VHR-covered area a
 explicit, documented waiver for a sector with very little coverage.
 
 Every polygon records `label`, `source_image`, `acquired_on` and `labelled_by`. Reports count
-polygons per `source_image` to expose sensor/year confounding. Independent second labelling of
-approximately 10% of polygons remains a manual review process and is outside this tooling.
+polygons per `source_image` to expose sensor/year confounding. All labellers' files must be loaded
+together in one run so block ids and the split see the union. Independent second labelling of
+approximately 10% of polygons remains a separate review file; it is not loaded into
+`training_polygons` and is outside this tooling.
 
 #### Rationale
 

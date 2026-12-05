@@ -11,16 +11,28 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-import fiona
-import psycopg2
 import pytest
-from pyproj import Transformer
-from shapely import wkb
-from shapely.geometry import Polygon, mapping
 
-from scripts import load_sectors, load_training_polygons, validate_training_polygons
-from scripts.load_training_polygons import PreparedPolygon, assign_splits, read_polygons
-from skyhaler_processing.loader import get_database_url
+fiona = pytest.importorskip("fiona")
+psycopg2 = pytest.importorskip("psycopg2")
+pytest.importorskip("pyproj")
+pytest.importorskip("shapely")
+
+from pyproj import Transformer  # noqa: E402
+from shapely import wkb  # noqa: E402
+from shapely.geometry import Polygon, mapping  # noqa: E402
+
+from scripts import (  # noqa: E402
+    load_sectors,
+    load_training_polygons,
+    validate_training_polygons,
+)
+from scripts.load_training_polygons import (  # noqa: E402
+    PreparedPolygon,
+    assign_splits,
+    read_polygons,
+)
+from skyhaler_processing.loader import get_database_url  # noqa: E402
 
 DATABASE_URL = os.getenv("SKYHALER_TEST_DATABASE_URL")
 TEST_DB_NAME = (
@@ -61,6 +73,7 @@ def prepared(
     label: str,
     split: str,
     current_block: str,
+    source_dataset: str = "integration",
 ) -> PreparedPolygon:
     return PreparedPolygon(
         source_feature_id=feature_id,
@@ -71,6 +84,7 @@ def prepared(
         block_id=current_block,
         geometry_wkb=wkb.dumps(geometry),
         split=split,
+        source_dataset=source_dataset,
     )
 
 
@@ -122,13 +136,26 @@ def training_gpkg(path: Path) -> list[PreparedPolygon]:
     return polygons
 
 
-def test_training_load_is_idempotent_dataset_scoped_and_atomic(tmp_path: Path, monkeypatch):
+def test_training_load_rebuilds_table_idempotently_and_atomically(tmp_path: Path, monkeypatch):
     assert DATABASE_URL is not None
-    polygons = training_gpkg(tmp_path / "training.gpkg")
+    polygons = training_gpkg(tmp_path / "first.gpkg") + training_gpkg(tmp_path / "other.gpkg")
     url = get_database_url(DATABASE_URL)
-    load_training_polygons.load_polygons(url, polygons, source_dataset="first")
-    load_training_polygons.load_polygons(url, polygons, source_dataset="other")
-    load_training_polygons.load_polygons(url, polygons, source_dataset="first")
+
+    def stored_rows() -> list[tuple[Any, ...]]:
+        with psycopg2.connect(url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT source_dataset, source_feature_id, label, split, block_id,
+                           ST_AsEWKB(geom)
+                    FROM training_polygons
+                    ORDER BY source_dataset, source_feature_id
+                    """
+                )
+                return cur.fetchall()
+
+    load_training_polygons.load_polygons(url, polygons)
+    first_load = stored_rows()
 
     with psycopg2.connect(url) as conn:
         with conn.cursor() as cur:
@@ -141,16 +168,8 @@ def test_training_load_is_idempotent_dataset_scoped_and_atomic(tmp_path: Path, m
             assert cur.fetchall() == [("first", 3), ("other", 3)]
             cur.execute(
                 """
-                SELECT source_feature_id, label, split, block_id, ST_AsEWKB(geom)
-                FROM training_polygons WHERE source_dataset = 'first'
-                ORDER BY source_feature_id
-                """
-            )
-            before = cur.fetchall()
-            cur.execute(
-                """
                 SELECT ST_X(ST_Centroid(geom)), ST_Y(ST_Centroid(geom))
-                FROM training_polygons WHERE source_dataset = 'first'
+                FROM training_polygons
                 """
             )
             centroids = cur.fetchall()
@@ -158,6 +177,9 @@ def test_training_load_is_idempotent_dataset_scoped_and_atomic(tmp_path: Path, m
             for longitude, latitude in centroids:
                 assert 25.9 < longitude < 26.3
                 assert 44.3 < latitude < 44.6
+
+    load_training_polygons.load_polygons(url, polygons)
+    assert stored_rows() == first_load
 
     real_connect = psycopg2.connect
 
@@ -201,19 +223,10 @@ def test_training_load_is_idempotent_dataset_scoped_and_atomic(tmp_path: Path, m
         lambda database_url: FailingConnection(real_connect(database_url)),
     )
     with pytest.raises(RuntimeError, match="injected"):
-        load_training_polygons.load_polygons(url, polygons, source_dataset="first")
+        load_training_polygons.load_polygons(url, polygons)
     monkeypatch.undo()
 
-    with psycopg2.connect(url) as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT source_feature_id, label, split, block_id, ST_AsEWKB(geom)
-                FROM training_polygons WHERE source_dataset = 'first'
-                ORDER BY source_feature_id
-                """
-            )
-            assert cur.fetchall() == before
+    assert stored_rows() == first_load
 
 
 def sector_geojson(path: Path) -> None:
@@ -251,6 +264,7 @@ def seed_report_data(tmp_path: Path) -> None:
             "ruderal",
             "train",
             shared_block,
+            "bad",
         ),
         prepared(
             "layer:2",
@@ -258,12 +272,11 @@ def seed_report_data(tmp_path: Path) -> None:
             "lawn",
             "test",
             shared_block,
+            "bad",
         ),
-        prepared("layer:3", square(0, 0), "forest", "train", "1000m:0:0"),
+        prepared("layer:3", square(0, 0), "forest", "train", "1000m:0:0", "bad"),
     ]
-    load_training_polygons.load_polygons(
-        get_database_url(DATABASE_URL), polygons, source_dataset="bad"
-    )
+    load_training_polygons.load_polygons(get_database_url(DATABASE_URL), polygons)
 
 
 def test_sectors_loader_loads_six_valid_multipolygons(tmp_path: Path):

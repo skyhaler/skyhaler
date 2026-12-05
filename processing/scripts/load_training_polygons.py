@@ -16,7 +16,7 @@ from pathlib import Path
 
 import fiona
 import psycopg2
-from shapely import wkb
+from shapely import force_2d, wkb
 from shapely.geometry import shape
 from shapely.validation import explain_validity
 
@@ -34,6 +34,7 @@ class PreparedPolygon:
     block_id: str
     geometry_wkb: bytes
     split: str | None = None
+    source_dataset: str | None = None
 
 
 def _property(properties: object, field: str) -> object:
@@ -61,6 +62,7 @@ def block_id(centroid_x: float, centroid_y: float, block_size_m: int) -> str:
 def read_polygons(
     path: Path,
     *,
+    source_dataset: str | None = None,
     layer: str | None = None,
     label_field: str = "label",
     source_image_field: str = "source_image",
@@ -72,6 +74,7 @@ def read_polygons(
     if block_size_m <= 0:
         raise ValueError("block size must be greater than zero")
 
+    dataset = source_dataset or path.stem
     with fiona.open(path, layer=layer) as src:
         if not src.crs:
             raise ValueError(f"{path} has no declared CRS; EPSG:32635 is required")
@@ -85,7 +88,7 @@ def read_polygons(
     errors: list[str] = []
     for feature in features:
         fid = str(feature.id)
-        feature_id = f"{layer_name}:{fid}"
+        feature_id = f"{path}: {layer_name}:{fid}"
         properties = feature.get("properties")
 
         label_value = _property(properties, label_field)
@@ -118,6 +121,7 @@ def read_polygons(
         except Exception as exc:
             errors.append(f"{feature_id}: cannot read geometry: {exc}")
             continue
+        geometry = force_2d(geometry)
         if geometry.is_empty:
             errors.append(f"{feature_id}: geometry is empty")
             continue
@@ -142,45 +146,106 @@ def read_polygons(
                     labelled_by=labelled_by,
                     block_id=block_id(centroid.x, centroid.y, block_size_m),
                     geometry_wkb=wkb.dumps(part),
+                    source_dataset=dataset,
                 )
             )
 
     if errors:
         raise ValueError("training polygon validation failed:\n- " + "\n- ".join(errors))
     if not prepared:
-        raise ValueError("no valid training polygons found")
+        raise ValueError(f"{path}: no valid training polygons found")
     return sorted(prepared, key=lambda polygon: polygon.source_feature_id)
+
+
+def read_polygon_files(
+    paths: list[Path],
+    *,
+    source_dataset: str | None = None,
+    **kwargs: object,
+) -> list[PreparedPolygon]:
+    """Read every file first, then raise one error that names each failing file."""
+    if source_dataset is not None:
+        if not source_dataset.strip():
+            raise ValueError("source dataset must be non-empty")
+        if len(paths) != 1:
+            raise ValueError("--source-dataset is only allowed with a single GeoPackage")
+
+    by_stem: dict[str, list[Path]] = defaultdict(list)
+    for path in paths:
+        by_stem[path.stem].append(path)
+    duplicates = {stem: files for stem, files in by_stem.items() if len(files) > 1}
+    if duplicates:
+        details = "; ".join(
+            f"{stem}: {', '.join(str(path) for path in files)}"
+            for stem, files in sorted(duplicates.items())
+        )
+        raise ValueError(f"duplicate GeoPackage stems: {details}")
+
+    polygons: list[PreparedPolygon] = []
+    errors: list[str] = []
+    for path in paths:
+        try:
+            polygons.extend(
+                read_polygons(path, source_dataset=source_dataset or path.stem, **kwargs)
+            )
+        except Exception as exc:
+            message = str(exc)
+            errors.append(message if str(path) in message else f"{path}: {message}")
+    if errors:
+        raise ValueError("\n".join(errors))
+    return sorted(
+        polygons, key=lambda polygon: (polygon.source_dataset or "", polygon.source_feature_id)
+    )
+
+
+def _relative_deviation(count: int, target: float) -> float:
+    if target <= 0:
+        return 0.0 if count == 0 else math.inf
+    deviation = (count - target) / target
+    return deviation * deviation
 
 
 def assign_splits(
     polygons: list[PreparedPolygon], *, test_fraction: float = 0.30, seed: int = 14
 ) -> None:
-    """Assign whole spatial blocks, using the deterministic D002 greedy rule."""
+    """Assign whole spatial blocks with a deterministic cost-based D002 greedy rule."""
     if not 0.0 <= test_fraction <= 1.0:
         raise ValueError("test fraction must be between 0 and 1")
 
-    block_labels: dict[str, set[str]] = defaultdict(set)
     block_polygons: dict[str, list[PreparedPolygon]] = defaultdict(list)
     for polygon in polygons:
-        block_labels[polygon.block_id].add(polygon.label)
         block_polygons[polygon.block_id].append(polygon)
 
-    block_ids = sorted(block_polygons)
-    random.Random(seed).shuffle(block_ids)
-    totals: Counter[str] = Counter()
-    tests: Counter[str] = Counter()
+    totals: Counter[str] = Counter(polygon.label for polygon in polygons)
+    targets = {label: test_fraction * total for label, total in totals.items()}
 
+    shuffled = sorted(block_polygons)
+    random.Random(seed).shuffle(shuffled)
+    shuffle_order = {current_block: index for index, current_block in enumerate(shuffled)}
+    block_ids = sorted(
+        block_polygons,
+        key=lambda current_block: (
+            -len(block_polygons[current_block]),
+            shuffle_order[current_block],
+        ),
+    )
+
+    tests: Counter[str] = Counter()
+    cost = sum(_relative_deviation(0, targets[label]) for label in totals)
     for current_block in block_ids:
-        assign_test = any(
-            tests[label] / totals[label] < test_fraction if totals[label] else True
-            for label in block_labels[current_block]
-        )
+        block_counts = Counter(polygon.label for polygon in block_polygons[current_block])
+        candidate_cost = cost
+        for label, increment in block_counts.items():
+            candidate_cost -= _relative_deviation(tests[label], targets[label])
+            candidate_cost += _relative_deviation(tests[label] + increment, targets[label])
+
+        assign_test = candidate_cost < cost
         split = "test" if assign_test else "train"
+        if assign_test:
+            cost = candidate_cost
+            tests.update(block_counts)
         for polygon in block_polygons[current_block]:
             polygon.split = split
-            totals[polygon.label] += 1
-            if assign_test:
-                tests[polygon.label] += 1
 
 
 def print_split_summary(polygons: list[PreparedPolygon]) -> None:
@@ -204,24 +269,16 @@ def print_split_summary(polygons: list[PreparedPolygon]) -> None:
             warnings.warn(f"{label}: clasa apare într-o singură împărțire", stacklevel=2)
 
 
-def load_polygons(
-    database_url: str,
-    polygons: list[PreparedPolygon],
-    *,
-    source_dataset: str,
-    truncate: bool = False,
-) -> None:
-    """Replace one dataset or the whole table in a single transaction."""
+def load_polygons(database_url: str, polygons: list[PreparedPolygon]) -> None:
+    """Rebuild the whole table from the given files in a single transaction."""
+    missing = [polygon.source_feature_id for polygon in polygons if not polygon.source_dataset]
+    if missing:
+        raise ValueError(f"polygons without source_dataset: {', '.join(missing)}")
+
     with closing(psycopg2.connect(database_url)) as conn:
         try:
             with conn.cursor() as cur:
-                if truncate:
-                    cur.execute("TRUNCATE TABLE training_polygons RESTART IDENTITY")
-                else:
-                    cur.execute(
-                        "DELETE FROM training_polygons WHERE source_dataset = %s",
-                        (source_dataset,),
-                    )
+                cur.execute("TRUNCATE TABLE training_polygons RESTART IDENTITY")
                 for polygon in polygons:
                     cur.execute(
                         """
@@ -242,7 +299,7 @@ def load_polygons(
                             polygon.labelled_by,
                             polygon.split,
                             polygon.block_id,
-                            source_dataset,
+                            polygon.source_dataset,
                             polygon.source_feature_id,
                         ),
                     )
@@ -254,7 +311,7 @@ def load_polygons(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("geopackage", type=Path)
+    parser.add_argument("geopackages", type=Path, nargs="+")
     parser.add_argument("--layer")
     parser.add_argument("--label-field", default="label")
     parser.add_argument("--source-image-field", default="source_image")
@@ -264,20 +321,31 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--block-size-m", type=int, default=1000)
     parser.add_argument("--test-fraction", type=float, default=0.30)
     parser.add_argument("--seed", type=int, default=14)
-    parser.add_argument("--truncate", action="store_true")
+    parser.add_argument(
+        "--truncate",
+        action="store_true",
+        help="compatibility flag; every run rebuilds the table from the given files",
+    )
     parser.add_argument("--database-url")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    source_dataset = args.source_dataset or args.geopackage.stem
-    if not source_dataset.strip():
-        print("error: source dataset must be non-empty", file=sys.stderr)
-        return 1
+    if args.source_dataset is not None:
+        if not args.source_dataset.strip():
+            print("error: source dataset must be non-empty", file=sys.stderr)
+            return 1
+        if len(args.geopackages) != 1:
+            print(
+                "error: --source-dataset is only allowed with a single GeoPackage",
+                file=sys.stderr,
+            )
+            return 1
     try:
-        polygons = read_polygons(
-            args.geopackage,
+        polygons = read_polygon_files(
+            args.geopackages,
+            source_dataset=args.source_dataset,
             layer=args.layer,
             label_field=args.label_field,
             source_image_field=args.source_image_field,
@@ -286,18 +354,17 @@ def main(argv: list[str] | None = None) -> int:
             block_size_m=args.block_size_m,
         )
         assign_splits(polygons, test_fraction=args.test_fraction, seed=args.seed)
-        load_polygons(
-            get_database_url(args.database_url),
-            polygons,
-            source_dataset=source_dataset,
-            truncate=args.truncate,
-        )
+        load_polygons(get_database_url(args.database_url), polygons)
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    datasets = sorted({polygon.source_dataset or "" for polygon in polygons})
     print_split_summary(polygons)
-    print(f"Au fost încărcate {len(polygons)} poligoane din {source_dataset!r}.")
+    print(
+        f"Au fost încărcate {len(polygons)} poligoane din {len(datasets)} fișier(e): "
+        f"{', '.join(datasets)}."
+    )
     return 0
 
 
