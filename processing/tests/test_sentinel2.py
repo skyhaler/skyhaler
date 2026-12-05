@@ -7,11 +7,11 @@ from unittest.mock import MagicMock
 
 import pytest
 import yaml
+from conftest import config_raw
 from pydantic import ValidationError
 
 from skyhaler_processing import sentinel2
 from skyhaler_processing.config import (
-    DEFAULT_CONFIG_PATH,
     ENV_GEE_PROJECT,
     ENV_GEE_SERVICE_ACCOUNT_KEY,
     Config,
@@ -51,8 +51,7 @@ def config() -> Config:
 
 @pytest.fixture
 def base_raw() -> dict[str, Any]:
-    with DEFAULT_CONFIG_PATH.open(encoding="utf-8") as fh:
-        return yaml.safe_load(fh)
+    return config_raw()
 
 
 def _load_modified(tmp_path: Path, raw: dict[str, Any]) -> Config:

@@ -7,7 +7,7 @@ aoi:
   buffer_m: 0 # DECIDE: buffer around the AOI in metres; >0 includes a strip of Ilfov
 
 season:
-  year: 2025 # DECIDE: analysis year; must match the VHR imagery acquisition year
+  year: 2023 # Analysis year: matches the Pléiades Neo VHR scene (2023-08-02); team assets cover 2023-2025
   start: "07-01" # First day of the season (MM-DD)
   end: "09-30" # Last day of the season (MM-DD), inclusive
   composite: dekad # DECIDE: composite windows; dekad = days 1-10, 11-20, 21-month end; or month
@@ -17,6 +17,9 @@ crs:
   metric: "EPSG:32635" # Metric CRS for buffers, areas and the analysis grid (UTM 35N)
 
 grid_resolution_m: 10 # Analysis grid cell size in metres (native Sentinel-2 10 m bands)
+
+inputs:
+  source: assets # gee = public Earth Engine collections; assets = the team's monthly S1/S2 and dekad S5P assets (2023-2025, May-Sep)
 
 sentinel2:
   collection: "COPERNICUS/S2_SR_HARMONIZED" # Surface reflectance, harmonised across processing baselines
@@ -36,6 +39,7 @@ sentinel5p:
   collection: "COPERNICUS/S5P/OFFL/L3_NO2" # TROPOMI offline NO2 (L3)
   qa_min: 0.75 # Minimum qa_value for a valid NO2 pixel
   normalise_percentiles: [5, 95] # Low/high percentiles used to scale NO2 to 0..1
+  buffer_m: 10000 # Extra margin around the AOI (on top of aoi.buffer_m): the pixels are ~1.1 km, so edge cells need neighbours
 
 export:
   destination: asset # asset = shared Earth Engine assets in the team project; drive = your own Google Drive
@@ -50,3 +54,15 @@ risk:
   # recalibrated with scripts/suggest_thresholds.py; the loader warns while they differ.
   thresholds_calibrated_for: additive
   resolution_m: 100 # Cell size used by the DB loader when aggregating rasters; 0 = native
+
+vhr:
+  # Licensed VHR imagery (AIM Space, ROSPIN masterclass): educational use only, never commit,
+  # upload or host it; delete all copies by 2027-01-31. Both folders are under the git-ignored data/.
+  source_dir: ../data/vhr/raw # Colab GeoTIFFs <SENSOR>_<YYYYMMDD>[_<scene>]_<PRODUCT>.tif
+  output_dir: ../data/vhr/cog # Reprojected (crs.metric), AOI-clipped COGs, VRT mosaics, manifest.json
+  sensors: [KOMPSAT3A, PLEIADESNEO, SPOT7] # VHR sensors over Bucharest (KOMPSAT2 is Sighisoara, Landsat is 30 m)
+  resampling: bilinear # Resampling used when reprojecting (bilinear keeps edges smooth for visual labelling)
+  mask_outside_aoi: true # Pixels outside the AOI polygon become nodata (the extent is the AOI bounding box)
+  blocksize: 512 # COG tile size in pixels
+  resolution_m: # Fixed output pixel size (m) per sensor; the others keep their native size
+    PLEIADESNEO: 0.3 # The Colab file is in degrees (0.30 x 0.21 m); 0.3 m is the sensor's native size

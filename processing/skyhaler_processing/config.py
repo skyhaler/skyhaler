@@ -25,6 +25,9 @@ DEFAULT_DOTENV_PATH: Path = REPO_ROOT / ".env"
 
 ENV_GEE_PROJECT = "GEE_PROJECT"
 ENV_GEE_SERVICE_ACCOUNT_KEY = "GEE_SERVICE_ACCOUNT_KEY"
+# Per-person location of the VHR inputs, e.g. a Google Drive for desktop folder; overrides
+# vhr.source_dir so config.yaml never holds personal paths.
+ENV_VHR_SOURCE_DIR = "VHR_SOURCE_DIR"
 
 EpsgCode = Annotated[str, Field(pattern=r"^EPSG:\d+$")]
 UnitInterval = Annotated[float, Field(ge=0.0, le=1.0)]
@@ -131,6 +134,10 @@ class Sentinel5pConfig(_Section):
     collection: str = Field(min_length=1)
     qa_min: UnitInterval
     normalise_percentiles: tuple[float, float]
+    buffer_m: float = Field(
+        ge=0.0,
+        description="extra margin around the study area (on top of aoi.buffer_m), in metres",
+    )
 
     @field_validator("normalise_percentiles")
     @classmethod
@@ -139,6 +146,16 @@ class Sentinel5pConfig(_Section):
         if not (0.0 <= low < high <= 100.0):
             raise ValueError(f"percentiles must be increasing and within [0, 100], got {value}")
         return value
+
+
+class InputsConfig(_Section):
+    source: Literal["gee", "assets"] = Field(
+        default="gee",
+        description=(
+            "gee: build composites from the public Earth Engine collections; "
+            "assets: build them from the team's monthly S1/S2 and dekad S5P assets"
+        ),
+    )
 
 
 class ExportConfig(_Section):
@@ -190,6 +207,49 @@ class RiskConfig(_Section):
         return self
 
 
+def _resolve_processing_path(value: Path) -> Path:
+    path = value.expanduser()
+    if not path.is_absolute():
+        path = PROCESSING_DIR / path
+    return path.resolve()
+
+
+class VhrConfig(_Section):
+    """Licensed VHR imagery (KOMPSAT-3A, Pléiades Neo, SPOT 7): inputs and COG outputs.
+
+    Both folders sit under the git-ignored ``data/`` folder: the imagery must never be committed.
+    """
+
+    source_dir: Path = Field(
+        description="downloaded GeoTIFFs <SENSOR>_<YYYYMMDD>[_scene]_<PRODUCT>"
+    )
+    output_dir: Path = Field(description="reprojected, clipped COGs, VRT mosaics and manifest")
+    sensors: list[Annotated[str, Field(pattern=r"^[A-Z0-9]+$")]] = Field(min_length=1)
+    resampling: Literal["nearest", "bilinear", "cubic", "lanczos"] = "bilinear"
+    mask_outside_aoi: bool = Field(
+        default=True, description="set pixels outside the AOI polygon to nodata"
+    )
+    blocksize: int = Field(default=512, ge=128, le=4096, multiple_of=16)
+    resolution_m: dict[str, Annotated[float, Field(gt=0.0)]] = Field(
+        default_factory=dict,
+        description="fixed output pixel size per sensor; others keep their native size",
+    )
+
+    @field_validator("source_dir", "output_dir")
+    @classmethod
+    def _resolve(cls, value: Path) -> Path:
+        return _resolve_processing_path(value)
+
+    @model_validator(mode="after")
+    def _check_folders(self) -> VhrConfig:
+        if self.source_dir == self.output_dir:
+            raise ValueError("vhr.source_dir and vhr.output_dir must be different folders")
+        unknown = sorted(set(self.resolution_m) - set(self.sensors))
+        if unknown:
+            raise ValueError(f"vhr.resolution_m has sensors not in vhr.sensors: {unknown}")
+        return self
+
+
 class GeeCredentials(_Section):
     """Earth Engine settings read from the environment, never from config.yaml."""
 
@@ -205,8 +265,10 @@ class Config(_Section):
     sentinel2: Sentinel2Config
     sentinel1: Sentinel1Config
     sentinel5p: Sentinel5pConfig
+    inputs: InputsConfig = InputsConfig()
     export: ExportConfig
     risk: RiskConfig
+    vhr: VhrConfig | None = None
     gee: GeeCredentials = GeeCredentials()
 
     def periods(self) -> list[tuple[date, date]]:
@@ -229,6 +291,12 @@ class Config(_Section):
         """Parsed AOI GeoJSON (EPSG:4326)."""
         with self.aoi.file.open(encoding="utf-8") as fh:
             return json.load(fh)
+
+    def require_vhr(self) -> VhrConfig:
+        """VHR settings, raising a clear error if the ``vhr`` section is missing."""
+        if self.vhr is None:
+            raise ValueError("config.yaml has no 'vhr' section (needed for the VHR imagery)")
+        return self.vhr
 
     def require_gee(self) -> GeeCredentials:
         """Return GEE settings, raising a clear error if they are unusable.
@@ -294,6 +362,9 @@ def load_config(
         raw = yaml.safe_load(fh) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"Config file must contain a mapping at top level: {config_path}")
+    vhr_source = os.environ.get(ENV_VHR_SOURCE_DIR, "").strip()
+    if vhr_source and isinstance(raw.get("vhr"), dict):
+        raw = {**raw, "vhr": {**raw["vhr"], "source_dir": vhr_source}}
     if "gee" in raw:
         raise ValueError("GEE settings must come from the environment, not from config.yaml")
 
