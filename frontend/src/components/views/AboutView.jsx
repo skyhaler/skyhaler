@@ -3,7 +3,7 @@ import { getModelMetrics } from '../../api';
 
 function formatResolution(meters) {
   if (meters >= 1000) {
-    const km = (meters / 1000).toFixed(1).replace('.', ',');
+    const km = (meters / 1000).toFixed(1);
     return `~${km} km`;
   }
   return `${meters} m`;
@@ -15,7 +15,7 @@ function formatThresholdRanges(thresholds = [], levels = []) {
   return [
     { level: levels[0], range: `< ${t1}` },
     { level: levels[1], range: `${t1} – ${t2}` },
-    { level: levels[2], range: `> ${t2}` },
+    { level: levels[2], range: `≥ ${t2}` },
   ];
 }
 
@@ -85,13 +85,13 @@ export default function AboutView() {
       {/* Stările de încărcare / eroare */}
       {loading && (
         <div className="surface metrics-status">
-          Se încarcă metricile modelului…
+          Loading model metrics…
         </div>
       )}
 
       {!loading && error && (
         <div className="surface metrics-status metrics-error">
-          API-ul nu răspunde
+          API is not responding
         </div>
       )}
 
@@ -111,7 +111,10 @@ export default function AboutView() {
               <p className="metrics-meta">
                 Coverage: {metrics.coverage.start_date} – {metrics.coverage.end_date}{' '}
                 ({metrics.coverage.periods} periods ·{' '}
-                {metrics.coverage.risk_cells.toLocaleString()} risk cells)
+                {metrics.coverage.risk_cells != null
+                  ? metrics.coverage.risk_cells.toLocaleString()
+                  : '-'}{' '}
+                risk cells)
               </p>
             )}
 
@@ -167,15 +170,20 @@ export default function AboutView() {
                 {metrics.validation ? (
                   <>
                     <div className="metric-value">
-                      {metrics.validation.auc.toFixed(2)}
+                      {metrics.validation.auc != null
+                        ? metrics.validation.auc.toFixed(2)
+                        : '-'}
                     </div>
                     <div className="metric-sub">
-                      {metrics.validation.n_presence} presence points ·{' '}
-                      {metrics.validation.n_background.toLocaleString()} background
+                      {metrics.validation.n_presence ?? '-'} presence cells ·{' '}
+                      {metrics.validation.n_background != null
+                        ? metrics.validation.n_background.toLocaleString()
+                        : '-'}{' '}
+                      background
                     </div>
                   </>
                 ) : (
-                  <div className="metric-pending">Validarea nu a rulat încă</div>
+                  <div className="metric-pending">Validation has not run yet</div>
                 )}
               </div>
 
@@ -184,15 +192,17 @@ export default function AboutView() {
                 {metrics.validation ? (
                   <>
                     <div className="metric-value">
-                      {metrics.validation.boyce.toFixed(2)}
+                      {metrics.validation.boyce != null
+                        ? metrics.validation.boyce.toFixed(2)
+                        : '-'}
                     </div>
                     <div className="metric-sub">
-                      {metrics.validation.n_presence} presence points · evaluated{' '}
-                      {metrics.validation.evaluated_at}
+                      {metrics.validation.n_presence ?? '-'} presence cells · evaluated{' '}
+                      {metrics.validation.evaluated_at ?? '-'}
                     </div>
                   </>
                 ) : (
-                  <div className="metric-pending">Validarea nu a rulat încă</div>
+                  <div className="metric-pending">Validation has not run yet</div>
                 )}
               </div>
             </div>

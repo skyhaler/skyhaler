@@ -2,9 +2,9 @@ import { MOCK_METRICS } from './mockMetrics';
 
 // Pentru testare locală fără backend:
 // null = apelează API-ul real | 'full' = JSON complet | 'no-validation' = validation: null | 'error' = eroare de rețea
-const MOCK_MODE = 'full';
+const MOCK_MODE = null;
 
-export async function getModelMetrics(version) {
+export async function getModelMetrics(modelVersion) {
   if (MOCK_MODE === 'error') {
     throw new Error('Network error (mock)');
   }
@@ -15,7 +15,7 @@ export async function getModelMetrics(version) {
     return MOCK_METRICS;
   }
 
-  const query = version ? `?version=${encodeURIComponent(version)}` : '';
+  const query = modelVersion ? `?model_version=${encodeURIComponent(modelVersion)}` : '';
   const response = await fetch(`/api/v1/model/metrics${query}`);
 
   if (!response.ok) {
