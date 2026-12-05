@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 import types
 from datetime import date
@@ -18,6 +19,7 @@ from skyhaler_processing.loader import (
     RISK_FORMULA,
     CellGridResult,
     PeriodInput,
+    apply_bounds,
     classify_risk,
     compute_risk,
     compute_target_grid,
@@ -477,6 +479,391 @@ def test_fully_masked_cell_is_dropped(tmp_path: Path, target: str) -> None:
     rows = cells.risk_rows if target == "score" else cells.no2_rows
     assert len(rows) == 3  # the masked cell is missing, the other 3 remain
     assert all(r[1] >= 0 for r in rows)
+
+
+def _coarse_no2_period(tmp_path: Path, no2: "np.ndarray", no2_transform: object, crs: str):
+    """100 m score grid (2 km x 2 km) plus an NO2 raster on a coarser grid."""
+    rasterio = pytest.importorskip("rasterio")
+    from rasterio.transform import from_origin
+
+    _write_raster(
+        tmp_path / "score.tif",
+        np.full((20, 20), 0.5),
+        from_origin(420000.0, 4925000.0, 100.0, 100.0),
+        nodata=None,
+    )
+    with rasterio.open(
+        tmp_path / "no2.tif",
+        "w",
+        driver="GTiff",
+        height=no2.shape[0],
+        width=no2.shape[1],
+        count=1,
+        dtype="float64",
+        crs=crs,
+        transform=no2_transform,
+    ) as dst:
+        dst.write(no2, 1)
+    return PeriodInput(
+        start_date=date(2025, 7, 1),
+        end_date=date(2025, 7, 10),
+        label="2025-07-01_2025-07-10",
+        score_raster=tmp_path / "score.tif",
+        no2_raster=tmp_path / "no2.tif",
+    )
+
+
+def test_coarse_no2_is_stored_on_its_native_pixels(tmp_path: Path) -> None:
+    """A 1 km NO2 raster yields one row per 1 km pixel, not ~100 rows on the 100 m grid."""
+    from rasterio.transform import from_origin
+
+    # 1 km pixels; the raster is wider than the score grid (like the buffered S5P export).
+    no2 = np.array(
+        [
+            [1e-4, 2e-4, 3e-4, 9e-4],
+            [4e-4, 5e-4, 6e-4, 9e-4],
+            [9e-4, 9e-4, 9e-4, 9e-4],
+        ]
+    )
+    period = _coarse_no2_period(
+        tmp_path, no2, from_origin(420000.0, 4925000.0, 1000.0, 1000.0), "EPSG:32635"
+    )
+
+    res = _read(period, 100.0)
+
+    assert len(res.risk_rows) == 400  # the risk grid is unchanged
+    assert sorted(r[1] for r in res.no2_rows) == pytest.approx([1e-4, 2e-4, 4e-4, 5e-4])
+    assert all(r[0].startswith("SRID=4326;POLYGON((") for r in res.no2_rows)
+
+
+def test_coarse_no2_shares_the_normalisation_of_the_risk_cells(tmp_path: Path) -> None:
+    from rasterio.transform import from_origin
+
+    no2 = np.array([[1e-4, 2e-4], [4e-4, 5e-4]])
+    period = _coarse_no2_period(
+        tmp_path, no2, from_origin(420000.0, 4925000.0, 1000.0, 1000.0), "EPSG:32635"
+    )
+
+    res = _read(period, 100.0)
+
+    risk_norms = {round(r[2], 9) for r in res.risk_rows}
+    no2_norms = {round(r[2], 9) for r in res.no2_rows}
+    assert no2_norms == risk_norms
+    assert len(res.no2_rows) == 4
+
+
+def test_coarse_no2_in_degrees_keeps_its_graticule(tmp_path: Path) -> None:
+    """S5P exports are 0.01 degree pixels in EPSG:4326; each becomes one lon/lat polygon."""
+    from pyproj import Transformer
+    from rasterio.transform import from_origin
+
+    to_lonlat = Transformer.from_crs("EPSG:32635", "EPSG:4326", always_xy=True)
+    lon, lat = to_lonlat.transform(420000.0, 4925000.0)
+    origin_lon = math.floor(lon * 100) / 100 - 0.01
+    origin_lat = math.ceil(lat * 100) / 100 + 0.01
+    no2 = np.full((6, 6), 2e-4)
+    no2[0, 0] = np.nan  # outside the score grid anyway
+    no2[2, 2] = np.nan  # a gap inside it must not become a row
+    period = _coarse_no2_period(
+        tmp_path, no2, from_origin(origin_lon, origin_lat, 0.01, 0.01), "EPSG:4326"
+    )
+
+    res = _read(period, 100.0)
+
+    assert 0 < len(res.no2_rows) < 36
+    for ewkt, value, _ in res.no2_rows:
+        coords = [
+            tuple(map(float, pair.split()))
+            for pair in ewkt.removeprefix("SRID=4326;POLYGON((").removesuffix("))").split(", ")
+        ]
+        lons = [c[0] for c in coords]
+        assert max(lons) - min(lons) == pytest.approx(0.01, abs=1e-6)
+        assert value == pytest.approx(2e-4)
+
+
+def test_no2_finer_than_the_grid_is_still_aggregated(tmp_path: Path) -> None:
+    """Only coarser NO2 is kept native; a 10 m raster still lands on the 100 m grid."""
+    cells = _run_drive_style(tmp_path, np.full((20, 20), 0.5), np.full((20, 20), 1e-4))
+    assert len(cells.no2_rows) == 4
+
+
+def _write_any(path: Path, data: "np.ndarray", transform: object, crs: str) -> None:
+    rasterio = pytest.importorskip("rasterio")
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=data.shape[0],
+        width=data.shape[1],
+        count=1,
+        dtype="float64",
+        crs=crs,
+        transform=transform,
+    ) as dst:
+        dst.write(np.asarray(data, dtype=np.float64), 1)
+
+
+def _grid_period(
+    tmp_path: Path,
+    no2: "np.ndarray",
+    no2_transform: object,
+    no2_crs: str = "EPSG:32635",
+    score_origin: tuple[float, float] = (420000.0, 4925000.0),
+    score_shape: tuple[int, int] = (20, 20),
+    norm: "np.ndarray | None" = None,
+    norm_transform: object = None,
+) -> PeriodInput:
+    """100 m score grid in EPSG:32635 plus a coarser NO2 raster (and optional norm raster)."""
+    from rasterio.transform import from_origin
+
+    _write_any(
+        tmp_path / "score.tif",
+        np.full(score_shape, 0.5),
+        from_origin(*score_origin, 100.0, 100.0),
+        "EPSG:32635",
+    )
+    _write_any(tmp_path / "no2.tif", no2, no2_transform, no2_crs)
+    norm_path = None
+    if norm is not None:
+        norm_path = tmp_path / "no2_normalized.tif"
+        _write_any(norm_path, norm, norm_transform, no2_crs)
+    return PeriodInput(
+        start_date=date(2025, 7, 1),
+        end_date=date(2025, 7, 10),
+        label="2025-07-01_2025-07-10",
+        score_raster=tmp_path / "score.tif",
+        no2_raster=tmp_path / "no2.tif",
+        no2_norm_raster=norm_path,
+    )
+
+
+def _pixel_ids(shape: tuple[int, int]) -> "np.ndarray":
+    """Each pixel's value identifies it: row * 1000 + col + 1."""
+    rows, cols = np.indices(shape)
+    return (rows * 1000 + cols + 1).astype(np.float64)
+
+
+def _ids(rows: list) -> set[int]:
+    return {int(round(r[1])) for r in rows}
+
+
+def test_coarse_no2_keeps_inside_and_partially_overlapping_pixels(tmp_path: Path) -> None:
+    """Grid extent x 420-422 km, y 4923-4925 km; 1 km pixels shifted by 500 m.
+
+    Pixel columns cover x 419.5-420.5 (partial), 420.5-421.5 (inside), 421.5-422.5
+    (partial) and 422.5-423.5 (outside); rows likewise. Only the 3 x 3 overlapping
+    pixels may be stored.
+    """
+    from rasterio.transform import from_origin
+
+    period = _grid_period(
+        tmp_path, _pixel_ids((4, 4)), from_origin(419500.0, 4925500.0, 1000.0, 1000.0)
+    )
+
+    res = _read(period, 100.0)
+
+    expected = {r * 1000 + c + 1 for r in range(3) for c in range(3)}
+    assert _ids(res.no2_rows) == expected
+
+
+def test_coarse_no2_drops_pixels_that_only_touch_the_grid_edge(tmp_path: Path) -> None:
+    """Pixels sharing only an edge or a corner with the grid extent are not stored."""
+    from rasterio.transform import from_origin
+
+    # Pixel columns cover x 419-420, 420-421, 421-422, 422-423 km (grid: 420-422).
+    period = _grid_period(
+        tmp_path, _pixel_ids((4, 4)), from_origin(419000.0, 4926000.0, 1000.0, 1000.0)
+    )
+
+    res = _read(period, 100.0)
+
+    assert _ids(res.no2_rows) == {1002, 1003, 2002, 2003}
+
+
+def _clipped_area(
+    xs: list[float], ys: list[float], rect: tuple[float, float, float, float]
+) -> float:
+    """Area of a polygon clipped to an axis-aligned rect (Sutherland-Hodgman).
+
+    Independent of the loader's separating-axis test, so it can serve as an oracle.
+    """
+    left, bottom, right, top = rect
+    poly = list(zip(xs, ys))
+
+    def x_at(p, q, y):
+        return p[0] + (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1])
+
+    def y_at(p, q, x):
+        return p[1] + (q[1] - p[1]) * (x - p[0]) / (q[0] - p[0])
+
+    edges = [
+        (lambda p: p[0] >= left, lambda p, q: (left, y_at(p, q, left))),
+        (lambda p: p[0] <= right, lambda p, q: (right, y_at(p, q, right))),
+        (lambda p: p[1] >= bottom, lambda p, q: (x_at(p, q, bottom), bottom)),
+        (lambda p: p[1] <= top, lambda p, q: (x_at(p, q, top), top)),
+    ]
+    for inside, cross in edges:
+        out = []
+        for i, current in enumerate(poly):
+            previous = poly[i - 1]
+            if inside(current):
+                if not inside(previous):
+                    out.append(cross(previous, current))
+                out.append(current)
+            elif inside(previous):
+                out.append(cross(previous, current))
+        poly = out
+        if not poly:
+            return 0.0
+    return (
+        abs(
+            sum(poly[i - 1][0] * poly[i][1] - poly[i][0] * poly[i - 1][1] for i in range(len(poly)))
+        )
+        / 2.0
+    )
+
+
+def test_coarse_no2_in_degrees_matches_an_exact_overlap_oracle(tmp_path: Path) -> None:
+    """0.01 degree pixels are rotated against a UTM grid far from the central meridian.
+
+    Their lon/lat bounding box over-covers the grid at the corners, so the stored pixels
+    must be exactly those whose footprint overlaps the grid extent with a positive area.
+    """
+    from pyproj import Transformer
+    from rasterio.transform import from_origin
+
+    x0, y0, size = 300000.0, 4925000.0, 10000.0  # 10 km grid, ~2.5 degrees west of 27 E
+    rect = (x0, y0 - size, x0 + size, y0)
+    to_lonlat = Transformer.from_crs("EPSG:32635", "EPSG:4326", always_xy=True)
+    lons, lats = to_lonlat.transform(
+        [rect[0], rect[2], rect[0], rect[2]], [rect[1], rect[1], rect[3], rect[3]]
+    )
+    origin_lon = math.floor(min(lons) * 100) / 100 - 0.02
+    origin_lat = math.ceil(max(lats) * 100) / 100 + 0.02
+    width = math.ceil((max(lons) - origin_lon) / 0.01) + 2
+    height = math.ceil((origin_lat - min(lats)) / 0.01) + 2
+    period = _grid_period(
+        tmp_path,
+        _pixel_ids((height, width)),
+        from_origin(origin_lon, origin_lat, 0.01, 0.01),
+        no2_crs="EPSG:4326",
+        score_origin=(x0, y0),
+        score_shape=(100, 100),
+    )
+
+    res = _read(period, 100.0)
+
+    to_utm = Transformer.from_crs("EPSG:4326", "EPSG:32635", always_xy=True)
+    areas = {}
+    for row in range(height):
+        for col in range(width):
+            px = [origin_lon + 0.01 * dc for dc in (col, col + 1, col + 1, col)]
+            py = [origin_lat - 0.01 * dr for dr in (row, row, row + 1, row + 1)]
+            xs, ys = to_utm.transform(px, py)
+            areas[row * 1000 + col + 1] = _clipped_area(list(xs), list(ys), rect)
+
+    stored = _ids(res.no2_rows)
+    must = {pid for pid, area in areas.items() if area > 1.0}
+    may = {pid for pid, area in areas.items() if area > 1e-6}
+    assert must <= stored <= may
+    assert len(stored) < height * width  # the buffer around the grid is dropped
+
+
+@pytest.mark.parametrize("norm_res", [500.0, 2000.0])
+def test_norm_raster_on_another_grid_is_resampled_onto_native_pixels(
+    tmp_path: Path, norm_res: float
+) -> None:
+    """A finer norm raster is averaged per native pixel; a coarser one is spread over it."""
+    from rasterio.transform import from_origin
+
+    # Native NO2: 2 x 2 pixels of 1 km exactly covering the 2 km grid.
+    if norm_res == 500.0:
+        norm = np.array(
+            [
+                [0.1, 0.3, 0.5, 0.5],
+                [0.1, 0.3, 0.5, 0.5],
+                [0.2, 0.2, 0.9, 0.7],
+                [0.2, 0.2, 0.7, 0.9],
+            ]
+        )
+        expected = {1: 0.2, 2: 0.5, 1001: 0.2, 1002: 0.8}
+    else:
+        norm = np.array([[0.4]])
+        expected = {1: 0.4, 2: 0.4, 1001: 0.4, 1002: 0.4}
+    period = _grid_period(
+        tmp_path,
+        _pixel_ids((2, 2)) * 1e-5,
+        from_origin(420000.0, 4925000.0, 1000.0, 1000.0),
+        norm=norm,
+        norm_transform=from_origin(420000.0, 4925000.0, norm_res, norm_res),
+    )
+
+    res = _read(period, 100.0)
+
+    got = {int(round(r[1] * 1e5)): r[2] for r in res.no2_rows}
+    assert got == pytest.approx(expected, abs=1e-6)
+
+
+def test_invalid_norm_values_fall_back_and_out_of_range_values_are_clipped(
+    tmp_path: Path,
+) -> None:
+    from rasterio.transform import from_origin
+
+    no2 = _pixel_ids((2, 2)) * 1e-5
+    transform = from_origin(420000.0, 4925000.0, 1000.0, 1000.0)
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    plain = _read(_grid_period(plain_dir, no2, transform), 100.0)
+    computed = {int(round(r[1] * 1e5)): r[2] for r in plain.no2_rows}
+
+    period = _grid_period(
+        tmp_path,
+        no2,
+        transform,
+        norm=np.array([[np.nan, -9999.0], [1.7, -0.3]]),
+        norm_transform=transform,
+    )
+    got = {int(round(r[1] * 1e5)): r[2] for r in _read(period, 100.0).no2_rows}
+
+    assert got[1] == pytest.approx(computed[1])  # NaN -> computed normalisation
+    assert got[2] == pytest.approx(computed[2])  # Drive fill value -> computed
+    assert got[1001] == pytest.approx(1.0)  # clipped to [0, 1]
+    assert got[1002] == pytest.approx(0.0)
+    assert all(0.0 <= v <= 1.0 for v in got.values())
+
+
+@pytest.mark.parametrize("bounds", [(2.0, 2.0), (3.0, 1.0)])
+def test_apply_bounds_degenerate_bounds_give_zero_without_dividing(bounds) -> None:
+    """high <= low (a constant raster) must not divide by zero; every value becomes 0."""
+    values = np.array([1.0, 2.0, 3.0, np.nan])
+    valid = np.isfinite(values)
+
+    with np.errstate(all="raise"):  # any division by zero would raise here
+        out = apply_bounds(values, valid, bounds)
+
+    assert out.tolist() == [0.0, 0.0, 0.0, 0.0]
+
+
+def test_apply_bounds_without_bounds_or_valid_values_is_zero() -> None:
+    values = np.array([1.0, 2.0])
+    assert apply_bounds(values, np.isfinite(values), None).tolist() == [0.0, 0.0]
+    assert apply_bounds(values, np.zeros(2, dtype=bool), (0.0, 1.0)).tolist() == [0.0, 0.0]
+
+
+def test_constant_coarse_no2_is_normalised_to_zero(tmp_path: Path) -> None:
+    """A constant native NO2 raster has p_low == p_high: both layers get 0, not NaN."""
+    from rasterio.transform import from_origin
+
+    period = _grid_period(
+        tmp_path, np.full((2, 2), 3e-4), from_origin(420000.0, 4925000.0, 1000.0, 1000.0)
+    )
+
+    res = _read(period, 100.0)
+
+    assert len(res.no2_rows) == 4
+    assert all(r[1] == pytest.approx(3e-4) and r[2] == 0.0 for r in res.no2_rows)
+    assert all(r[2] == 0.0 for r in res.risk_rows)
+    assert all(r[3] == pytest.approx(0.5) for r in res.risk_rows)  # risk = score
 
 
 def test_run_loader_uses_configured_default_resolution(monkeypatch):
