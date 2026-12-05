@@ -12,9 +12,19 @@ Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoi
 | `GET /risk?minx=&miny=&maxx=&maxy=&period_id=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, highest `risk_value` first                     |
 | `GET /risk/no2?minx=&miny=&maxx=&maxy=&period_id=&limit=`            | NO₂ cells as GeoJSON `FeatureCollection`, highest `no2_mol_m2` first                      |
 | `GET /risk/point?lon=&lat=&period_id=&model_version=`                | Risk at a point: level, value, scores and distance to the nearest high-risk cell          |
+| `GET /model/metrics?model_version=`                                  | Model card for the "About the data" panel (#25): formula, sources, validation             |
 
 `minx`/`miny`/`maxx`/`maxy` are required and define the bounding box. Spatial filtering uses
 PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with `ST_AsGeoJSON`.
+
+**Model metrics.** `/model/metrics` describes one model version (default: the most recently
+created `model_runs` row): `formula` (name, expression, `k`, thresholds, levels), `sources`
+(Sentinel-2/1/5P and the risk grid, with resolutions in meters), `coverage` (periods, date range
+and number of risk cells loaded for the version), `validation` (AUC, Boyce, presence/background
+counts; `null` until `processing/scripts/validate_score.py --store-db` has run) and
+`limitations` (strings, always ending with "Not medical advice."). An unknown version, or an
+empty `model_runs` table, returns `404`. The response shape is the contract used by the
+frontend's About panel: change both together.
 
 **Point lookup.** `/risk/point` returns the cell covering `lon`/`lat` plus
 `nearest_high_risk_m`, the distance in meters to the nearest `risk_level = "high"` cell in the
