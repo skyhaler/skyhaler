@@ -142,6 +142,48 @@ Same options as the Sentinel-2 export (`--overwrite`, `--wait`, `--poll-seconds`
 modified Copernicus Sentinel-1 data (ESA), processed with Google Earth Engine; keep exports and
 thumbnails private.
 
+## Rule-based ambrosia score (task #17)
+`scripts/compute_ambrosia_score.py` builds a fallback score from 0 to 1 with expert rules
+(`skyhaler_processing/ambrosia_rules.py`): vacant or abandoned land, high late-season NDVI and no
+mowing signal in Sentinel-1. It is the baseline for the comparison in #28 and has the format of the
+model output, so it can replace it in the pipeline.
+
+`score = greenness * not_water * not_bare * not_woody * no_mowing * moisture`, scaled for each
+window by `season_weight`.
+- **greenness**: mean NDVI of the August-September windows is high, but below the dense canopy of forest;
+- **not_water** (MNDWI), **not_bare** (BSI: bare soil and built-up);
+- **not_woody**: mean Sentinel-1 VH backscatter is low (high over trees and buildings);
+- **no_mowing**: VH hardly changes between the Sentinel-1 composites (cutting makes it jump by several dB);
+- **moisture**: NDMI, ruderal plants stay green in a dry summer (a minor term);
+- **season_weight**: 0.3 in early July, 1.0 from mid-August to mid-September, 0.8 at the end of September.
+
+The rules for VH and mowing are skipped without Sentinel-1 (mowing needs at least two composites).
+The thresholds are priors listed in `RuleParams`, not fitted: check them against the training
+polygons of #14. Cells without a valid late NDVI, MNDWI or BSI are written as nodata.
+
+```bash
+cd processing
+python scripts/compute_ambrosia_score.py --s2-dir <S2 GeoTIFFs> --s1-dir <S1 GeoTIFFs> --dry-run
+python scripts/compute_ambrosia_score.py --s2-dir <S2 GeoTIFFs> --s1-dir <S1 GeoTIFFs>
+# Before loading, copy the Sentinel-5P export of each window as no2.tif next to its score.tif
+# (the loader needs both files in every period folder), then:
+python scripts/load_results.py --data-dir ../data/ambrosia_score --model-version rules-v1
+```
+
+The composites must be exported as GeoTIFF (`export.destination: drive`). Run the commands from
+`processing/`: `--out-dir` is relative to the current folder. The script writes
+`../data/ambrosia_score/<YYYY-MM-DD_YYYY-MM-DD>/score.tif`. Only the Sentinel-1 composites that overlap
+`season.start`..`season.end` are used for the VH and mowing rules.
+
+### Known limitations
+
+- Harvested cereal fields (e.g. wheat), where ragweed often grows, can be penalised: BSI and MNDWI are
+  averaged over the whole season, including early July, and a large VH difference between months is read
+  as mowing. In the urban AOI (buffer 0) this matters little, but it is not verified.
+- The forest threshold (`ndvi_dense`, NDVI about 0.78-0.90 gives score 0) can cut a dense, healthy ragweed
+  stand at the end of August. Check it on the validation points (#12) and the polygons of #14.
+- The thresholds are not calibrated yet (see above).
+
 ## PostGIS loader (task #18)
 
 `scripts/load_results.py` reads the score/NO2 rasters, reprojects them onto the shared, snapped

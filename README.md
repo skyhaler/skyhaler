@@ -5,13 +5,13 @@
 Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoints are under
 `/api/v1`:
 
-| Endpoint | Description |
-|----------|-------------|
-| `GET /risk/periods` | Available periods: `id`, `start_date`, `end_date`, `label`, `kind` (`decade` or `season`) |
-| `GET /risk/layers` | Available layers (`risk`, `no2`) |
-| `GET /risk?minx=&miny=&maxx=&maxy=&period_id=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, highest `risk_value` first |
-| `GET /risk/no2?minx=&miny=&maxx=&maxy=&period_id=&limit=` | NO₂ cells as GeoJSON `FeatureCollection`, highest `no2_mol_m2` first |
-| `GET /risk/point?lon=&lat=&period_id=&model_version=` | Risk at a point: level, value, scores and distance to the nearest high-risk cell |
+| Endpoint                                                             | Description                                                                               |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `GET /risk/periods`                                                  | Available periods: `id`, `start_date`, `end_date`, `label`, `kind` (`decade` or `season`) |
+| `GET /risk/layers`                                                   | Available layers (`risk`, `no2`)                                                          |
+| `GET /risk?minx=&miny=&maxx=&maxy=&period_id=&model_version=&limit=` | Risk cells as GeoJSON `FeatureCollection`, highest `risk_value` first                     |
+| `GET /risk/no2?minx=&miny=&maxx=&maxy=&period_id=&limit=`            | NO₂ cells as GeoJSON `FeatureCollection`, highest `no2_mol_m2` first                      |
+| `GET /risk/point?lon=&lat=&period_id=&model_version=`                | Risk at a point: level, value, scores and distance to the nearest high-risk cell          |
 
 `minx`/`miny`/`maxx`/`maxy` are required and define the bounding box. Spatial filtering uses
 PostGIS `ST_MakeEnvelope`/`ST_Intersects`; geometry is serialized with `ST_AsGeoJSON`.
@@ -52,10 +52,10 @@ loader writes the raster's full extent — GEE clipping produces a rectangular r
 an AOI polygon clip). The default `limit` is `50000`: the complete Bucharest map arrives
 in a single request either way. Measured against a 220×220 stand-in (48,400 cells):
 
-| Cells | GeoJSON | gzipped | server time | peak memory |
-|-------|---------|---------|-------------|-------------|
-| ~26k (city bbox) | 7.4 MB | 650 KB | 2.1 s | 95 MB |
-| ~48k (full rectangle) | 14 MB | 1.2 MB | 2.4 s | 176 MB |
+| Cells                 | GeoJSON | gzipped | server time | peak memory |
+| --------------------- | ------- | ------- | ----------- | ----------- |
+| ~26k (city bbox)      | 7.4 MB  | 650 KB  | 2.1 s       | 95 MB       |
+| ~48k (full rectangle) | 14 MB   | 1.2 MB  | 2.4 s       | 176 MB      |
 
 Anything larger (a regional bbox) is cut to the highest-ranked `limit` cells and flagged
 with `truncated: true`; `limit` is capped at `50000`. When `truncated` is true the
@@ -127,7 +127,7 @@ duplicating them.
 ```text
 data/results/
   2025-07-01_2025-07-10/
-    score.tif            # Ambrosia score raster (0..1)
+    score.tif            # Ambrosia score raster (0..1): model output or the rule-based fallback
     no2.tif              # TROPOMI NO2 (mol/m2)
     no2_normalized.tif   # Optional: pre-normalized NO2 (0..1)
     risk.tif             # Optional, ignored: pre-computed with the old formula
@@ -139,8 +139,10 @@ data/results/
   `processing/config.yaml`; pass `0` for native resolution). Cells are snapped to a shared grid, so
   periods line up cell for cell.
 - `--truncate` / `--reset`: truncate `risk_cells`, `no2_cells`, and `periods` before loading.
-- `--model-version`: model version stored in `model_runs` and `risk_cells` (default: `v2`). Reusing a
-  version that was computed with a different `risk_formula` raises instead of overwriting it.
+- `--model-version`: model version stored in `model_runs` and `risk_cells` (default: `v2`;
+  `rules-v1` for the rule-based fallback score of `processing/scripts/compute_ambrosia_score.py`).
+  Reusing a version that was computed with a different `risk_formula` raises instead of
+  overwriting it.
 - `--database-url`: override `DATABASE_URL` (defaults to `.env` / `POSTGRES_*`). Both
   `postgresql://` and SQLAlchemy's `postgresql+psycopg2://` are accepted.
 
