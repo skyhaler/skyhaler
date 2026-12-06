@@ -165,8 +165,7 @@ polygons of #14. Cells without a valid late NDVI, MNDWI or BSI are written as no
 cd processing
 python scripts/compute_ambrosia_score.py --s2-dir <S2 GeoTIFFs> --s1-dir <S1 GeoTIFFs> --dry-run
 python scripts/compute_ambrosia_score.py --s2-dir <S2 GeoTIFFs> --s1-dir <S1 GeoTIFFs>
-# Before loading, copy the Sentinel-5P export of each window as no2.tif next to its score.tif
-# (the loader needs both files in every period folder), then:
+python scripts/stage_no2.py --s5p-dir <S5P GeoTIFFs>        # no2.tif + no2_normalized.tif per window
 python scripts/load_results.py --data-dir ../data/ambrosia_score --model-version rules-v1
 ```
 
@@ -183,6 +182,54 @@ The composites must be exported as GeoTIFF (`export.destination: drive`). Run th
 - The forest threshold (`ndvi_dense`, NDVI about 0.78-0.90 gives score 0) can cut a dense, healthy ragweed
   stand at the end of August. Check it on the validation points (#12) and the polygons of #14.
 - The thresholds are not calibrated yet (see above).
+
+### Full run and validation (task #58)
+
+1. **Score:** `compute_ambrosia_score.py` on the season's S2/S1 GeoTIFFs (9 dekads, July-September).
+2. **NO₂:** `scripts/stage_no2.py --s5p-dir <S5P GeoTIFFs>` writes, next to every `score.tif`,
+   `no2.tif` (band `NO2`, mol/m²) and `no2_normalized.tif` (band `NO2_norm`). The Sentinel-5P
+   exports have three bands; copying them as `no2.tif` would make the loader normalise each window
+   with its own percentiles, while `NO2_norm` uses the season percentiles shared by all dekads. A
+   dekad pixel without a valid orbit, or a dekad without an export, is filled from the season layer
+   (`s5p_<year>_season_<MMDD>_<MMDD>.tif`, required). `--dry-run` lists what each window would use.
+3. **Load:**
+   `load_results.py --data-dir ../data/ambrosia_score --model-version rules-v1 --truncate`.
+4. **Validate:** `scripts/validate_score.py --points <GeoJSON>` aggregates the score on the 100 m
+   grid and reports **AUC** (presence vs. background) and the continuous **Boyce index**:
+   - background: every valid cell inside the AOI; presences: cells with at least one point (one per
+     cell, which also absorbs the 20-100 m geocoding error of `ragweed_pts`);
+   - both metrics only depend on the ranking, and every `rules-v1` window is the same score times a
+     season weight, so they are computed once, on the window with the highest weight (`--window`
+     picks another);
+   - filters: `--exclude confidence=low` (repeatable), `--min-year 2023`; the figures go to
+     `../data/validation/score_validation.json` (`--out`).
+
+```bash
+python scripts/validate_score.py --points ../data/validation/ragweed_pts.geojson \
+    --exclude confidence=low
+python scripts/validate_score.py --points ../data/validation/validation_points.geojson \
+    --out ../data/validation/score_validation_inat_gbif.json
+```
+
+`ragweed_pts` is an Earth Engine asset: export the cleaned table as GeoJSON (Code Editor,
+`Export.table.toDrive({collection: pts, fileFormat: 'GeoJSON'})`) into `data/validation/`. Its
+points are from 2025-2026 while the map is 2023, so the figures measure how well the 2023 habitat
+predicts later reports. With presence-background data the AUC ceiling is below 1; fewer than ~30
+presence cells give unstable figures (the script warns).
+
+**Show the figures in the app (task #25).** `--store-db` also writes the result into
+`model_runs.metrics` of `--model-version` (default `rules-v1`), where `GET /api/v1/model/metrics`
+reads it for the "About the data" panel. The database comes from `--database-url`, or
+`DATABASE_URL` from the environment or `.env`; the version must already be loaded
+(`load_results.py`). The `validation` and `limitations` keys are replaced on every run, so the
+panel shows the last validation stored. `--points-source` names the points in the panel (default:
+the file name without extension). When the points have a `year` property, a note such as
+"Validation points are from 2025–2026; the map is for 2023." is stored with the figures.
+
+```bash
+python scripts/validate_score.py --points ../data/validation/ragweed_pts.geojson \
+    --exclude confidence=low --store-db --model-version rules-v1
+```
 
 ## PostGIS loader (task #18)
 
@@ -332,8 +379,8 @@ window, each with `NO2`, `NO2_norm` (0..1) and `n_obs` (number of valid orbits; 
 - **Normalisation:** `NO2_norm = clamp((NO2 - p_low) / (p_high - p_low), 0, 1)`, with the 5th and
   95th percentile (`sentinel5p.normalise_percentiles`) of the _season_ mean over the study area.
   Every window uses the same two numbers (stored as `no2_p_low`, `no2_p_high` on each asset), so
-  the dekads stay comparable. A dekad without a valid orbit stays a gap; the loader fills it from
-  the season layer.
+  the dekads stay comparable. A dekad without a valid orbit stays a gap; `scripts/stage_no2.py` fills
+  it from the season layer when it prepares the loader's inputs (see "Full run and validation").
 - **Names:** `s5p_<year>_season_<MMDD>_<MMDD>` and `s5p_<year>_dekad_<MMDD>_<MMDD>`, in the same
   asset folder as the Sentinel-1/2 composites.
 

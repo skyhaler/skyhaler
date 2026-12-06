@@ -41,7 +41,7 @@ def test_real_config_loads() -> None:
     assert config.aoi.file.is_file()
     assert config.crs.storage == "EPSG:4326"
     assert config.crs.metric == "EPSG:32635"
-    assert config.risk.thresholds == (0.0745, 0.4175)
+    assert config.risk.thresholds == (0.0669, 0.3872)
     assert config.risk.thresholds_calibrated_for == "multiplicative_amplifier"
     assert config.sentinel1.polarisations == ["VV", "VH"]
 
