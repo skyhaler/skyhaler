@@ -169,7 +169,8 @@ below so the value can be changed in `config.yaml` (`risk.k`) without touching t
 
 **Levels.** Thresholds are the p50 and p90 of `risk_value` over the cells with
 `ambrosia_score > 0` in all nine 2023 dekad windows (201 465 cell-windows, `rules-v1` score,
-k = 0.5): low < 0.0745, medium 0.0745-0.4175, high ≥ 0.4175. This gives 50.0% low, 40.0%
+k = 0.5, NO₂ normalised with the season percentiles): low < 0.0669, medium 0.0669-0.3872,
+high ≥ 0.3872. This gives 50.0% low, 40.0%
 medium and 10.0% high of the cells with a non-zero source score. The thresholds are fixed for
 all windows so the classes stay comparable across the season.
 
