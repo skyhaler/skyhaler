@@ -31,7 +31,9 @@ export const BUCHAREST_BBOX = { minx: 25.96, miny: 44.33, maxx: 26.23, maxy: 44.
 async function getJson(url) {
   const response = await fetch(url);
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    const error = new Error(`HTTP ${response.status}`);
+    error.status = response.status; // 404 de la /risk/point = nicio celulă în acel punct
+    throw error;
   }
   return response.json();
 }
