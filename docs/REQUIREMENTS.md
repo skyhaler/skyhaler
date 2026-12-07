@@ -179,10 +179,10 @@ Sensitivity of the class shares to k, with the thresholds above held fixed
 
 | k    | low   | medium | high  |
 | ---- | ----- | ------ | ----- |
-| 0.0  | 56.1% | 38.0%  | 5.9%  |
-| 0.25 | 52.8% | 39.3%  | 7.9%  |
+| 0.0  | 53.7% | 39.4%  | 6.9%  |
+| 0.25 | 51.6% | 39.9%  | 8.5%  |
 | 0.5  | 50.0% | 40.0%  | 10.0% |
-| 1.0  | 45.5% | 40.4%  | 14.0% |
+| 1.0  | 47.4% | 39.8%  | 12.8% |
 
 The thresholds are calibrated for the rule-based `rules-v1` score
 (`risk.thresholds_calibrated_for: multiplicative_amplifier`). They must be recalibrated with
