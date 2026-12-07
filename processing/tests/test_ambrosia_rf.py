@@ -147,6 +147,12 @@ def test_train_evaluate_predict_and_export(composites, spec, polygons, tmp_path)
     assert result.per_class["ruderal"]["mean_score"] > 0.8
     assert result.per_class["lawn"]["mean_score"] < 0.2
     assert result.per_class["ruderal"]["polygons"] == 1
+
+    cm = result.polygon["confusion"]
+    assert sum(cm.values()) == result.polygon["n"]
+    assert cm["tp"] + cm["fn"] == result.polygon["n_positive"]
+    assert 0.0 <= result.polygon["accuracy"] <= 1.0
+    assert sum(result.pixel["confusion"].values()) == result.pixel["n"]
     assert rf.top_features(model, rf.feature_names(composites, spec), 3)[0]["importance"] > 0
 
     probability = rf.predict_probability(model, composites, spec, grid, PARAMS, block_rows=16)
