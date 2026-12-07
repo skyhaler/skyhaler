@@ -74,7 +74,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,loader]"
+          pip install -e ".[dev,loader,rf]"
 
       - name: Run ruff check
         run: ruff check .
