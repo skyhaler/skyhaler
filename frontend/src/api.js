@@ -24,3 +24,42 @@ export async function getModelMetrics(modelVersion) {
 
   return response.json();
 }
+
+// Limitele Bucureștiului (din processing/aoi/bucharest.geojson), cu o mică margine.
+export const BUCHAREST_BBOX = { minx: 25.96, miny: 44.33, maxx: 26.23, maxy: 44.55 };
+
+// `signal` (AbortController) oprește o cerere depășită, de exemplu când utilizatorul a ales
+// între timp altă perioadă sau alt punct.
+async function getJson(url, signal) {
+  const response = await fetch(url, { signal });
+  if (!response.ok) {
+    const error = new Error(`HTTP ${response.status}`);
+    error.status = response.status; // 404 de la /risk/point = nicio celulă în acel punct
+    throw error;
+  }
+  return response.json();
+}
+
+// Lista perioadelor încărcate în bază: [{ id, start_date, end_date, label, kind }].
+export async function getPeriods({ signal } = {}) {
+  const data = await getJson('/api/v1/risk/periods', signal);
+  return data.periods;
+}
+
+// Celulele de risc (100 m) pentru o perioadă, ca GeoJSON FeatureCollection.
+export function getRisk(periodId, { bbox = BUCHAREST_BBOX, signal } = {}) {
+  const query = new URLSearchParams({ ...bbox, period_id: periodId });
+  return getJson(`/api/v1/risk?${query}`, signal);
+}
+
+// Pixelii NO2 (grila nativă Sentinel-5P, ~1,1 km) pentru o perioadă, ca GeoJSON.
+export function getNo2(periodId, { bbox = BUCHAREST_BBOX, signal } = {}) {
+  const query = new URLSearchParams({ ...bbox, period_id: periodId });
+  return getJson(`/api/v1/risk/no2?${query}`, signal);
+}
+
+// Riscul într-un punct + distanța până la cea mai apropiată celulă cu risc mare.
+export function getPointRisk(lon, lat, periodId, { signal } = {}) {
+  const query = new URLSearchParams({ lon, lat, period_id: periodId });
+  return getJson(`/api/v1/risk/point?${query}`, signal);
+}

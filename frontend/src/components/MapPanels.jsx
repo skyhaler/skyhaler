@@ -1,19 +1,25 @@
 import { useEffect, useState } from 'react';
 import { PLACE_OPTIONS, RISK_META, places } from '../data/bucharestData';
-import { formatDistanceMeters, getPeriod, isInsideBucharest } from '../utils/geoUtils';
+import { formatDistanceMeters, getPeriod, isInsideBucharest, periodMonths } from '../utils/geoUtils';
 
 export default function MapPanels({
   selectedPoint, riskLevel, no2Info, nearestHR, layers, setLayers, dataMode,
   onToggleDataMode, periodIndex, onChangePeriod, season, onChangeSeason,
-  realData, onSelectLocation, mapRef, showToast,
+  livePeriods, livePeriodId, onChangeLivePeriod, liveStatus, livePoint,
+  onSelectLocation, mapRef, showToast,
 }) {
   const [searchValue, setSearchValue] = useState(`${selectedPoint.name}, Bucharest`);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [locating, setLocating] = useState(false);
+  // Poziția slider-ului Live cât timp e tras: se mută doar eticheta, iar perioada (și cererile
+  // la API) se aplică la eliberare, nu la fiecare decadă traversată.
+  const [draftPeriodIndex, setDraftPeriodIndex] = useState(null);
 
   useEffect(() => {
+    // Pentru „Near …” căutarea arată coordonatele: textul cu numele cartierului ar muta
+    // punctul în centrul cartierului la următoarea căutare.
     setSearchValue(
-      selectedPoint.name !== 'Selected point'
+      selectedPoint.name !== 'Selected point' && !selectedPoint.approx
         ? `${selectedPoint.name}, Bucharest`
         : `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}`
     );
@@ -59,20 +65,50 @@ export default function MapPanels({
   };
 
   const isReal = dataMode === 'real';
-  const hasRealFeed = realData.ambrosiaHotspots.length > 0 || realData.no2Zones.length > 0;
+
+  // Aplică poziția slider-ului: la eliberarea mouse-ului / degetului, la tastatură (săgeți)
+  // și, ca plasă de siguranță, la pierderea focusului. Fără cerere dacă perioada nu s-a schimbat.
+  const commitLivePeriod = (e) => {
+    const idx = Number(e.currentTarget.value);
+    setDraftPeriodIndex(null);
+    if (livePeriods[idx] && livePeriods[idx].id !== livePeriodId) onChangeLivePeriod(idx, true);
+  };
   const period = getPeriod(periodIndex);
   const inBucharest = isInsideBucharest(selectedPoint);
   const riskInfo = RISK_META[riskLevel];
 
+  const liveIndex = livePeriods.findIndex((p) => p.id === livePeriodId);
+  const livePeriod = livePeriods[liveIndex];
+  const periodLabel = isReal ? livePeriod?.label ?? '—' : period.label;
+
+  const LIVE_TAGS = {
+    idle: 'live data',
+    loading: 'live data · loading…',
+    error: 'live data · API unreachable',
+    empty: 'live data · no cells for this period',
+  };
   const modeTag = isReal
-    ? hasRealFeed ? 'live data' : 'live data (awaiting feed)'
-    : `${period.label} · real data`;
+    ? LIVE_TAGS[liveStatus] ?? `${periodLabel} · live data`
+    : `${period.label} · demo data`;
 
   const subtitle = !inBucharest
     ? `Outside Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}`
     : selectedPoint.name !== 'Selected point'
-      ? `${selectedPoint.sector} · ${modeTag}`
-      : `Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)} · ${isReal ? 'live data' : 'real data'}`;
+      ? `${selectedPoint.approx ? `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}` : selectedPoint.sector} · ${modeTag}`
+      : `Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)} · ${modeTag}`;
+
+  let guidance = riskInfo.guidance;
+  if (!inBucharest) {
+    guidance = 'Outside Bucharest coverage area — no ambrosia or air quality data available.';
+  } else if (isReal && liveStatus === 'error') {
+    guidance = 'Cannot reach the risk API — check that the backend is running.';
+  } else if (isReal && (liveStatus === 'loading' || livePoint.status === 'loading')) {
+    guidance = 'Loading the risk at this point…';
+  } else if (isReal && livePoint.status === 'none') {
+    guidance = 'No risk cell at this point — it is outside the mapped area.';
+  } else if (isReal && livePoint.status === 'error') {
+    guidance = 'Could not load the risk at this point.';
+  }
 
   return (
     <div id="mapUI">
@@ -147,12 +183,14 @@ export default function MapPanels({
 
         <div className={`risk level-${riskLevel}`}>
           <small>Ambrosia pollen risk</small>
-          <div className="riskstrong">{riskInfo.label}</div>
+          <div className="riskstrong">
+            {isReal && inBucharest && (liveStatus === 'loading' || livePoint.status === 'loading') ? 'Loading…' : riskInfo.label}
+          </div>
           <div className="riskbars">
             {[1, 2, 3, 4].map((i) => <span key={i} className={riskLevel > 0 && i <= riskLevel ? 'on' : ''} />)}
           </div>
           <p className="risk-guidance">
-            {!inBucharest ? 'Outside Bucharest coverage area — no ambrosia or air quality data available.' : riskInfo.guidance}
+            {guidance}
           </p>
         </div>
 
@@ -167,9 +205,12 @@ export default function MapPanels({
           </div>
           <div className="nearest-sub">
             <span>
-              {nearestHR.status === 'no-data' && 'No live high-risk areas loaded'}
-              {nearestHR.status === 'none-in-period' && `No high-risk areas in ${period.label}`}
-              {nearestHR.status === 'ok' && (nearestHR.inside
+              {nearestHR.status === 'no-data' && 'No high-risk areas loaded'}
+              {nearestHR.status === 'none-in-period' && `No high-risk areas in ${periodLabel}`}
+              {nearestHR.status === 'ok' && nearestHR.name == null && (nearestHR.inside
+                ? 'This 100 m cell is high risk'
+                : 'to the nearest high-risk 100 m cell')}
+              {nearestHR.status === 'ok' && nearestHR.name != null && (nearestHR.inside
                 ? <><b>{nearestHR.name}</b> · {formatDistanceMeters(nearestHR.centerDistM)} to center</>
                 : <>to <b>{nearestHR.name}</b> ({nearestHR.effSev === 4 ? 'Very high' : 'High'})</>)}
             </span>
@@ -186,8 +227,8 @@ export default function MapPanels({
 
         <div className="fine">
           {isReal
-            ? 'Live data mode: connect live feeds via window.SkyhalerAPI.setRealData(...). Not medical advice.'
-            : '*Real data snapshot. Not live measurements or medical advice.'}
+            ? 'Live data: rules-v1 risk map from Sentinel-2, Sentinel-1 and Sentinel-5P (2023 season). Not medical advice.'
+            : '*Demo data: illustrative hotspots, not satellite measurements or medical advice.'}
         </div>
       </aside>
 
@@ -198,27 +239,51 @@ export default function MapPanels({
         <button aria-label="Recenter on Bucharest" title="Recenter on Bucharest" onClick={() => mapRef.current?.reset()}>⌖</button>
       </div>
 
-      <div className={`period-slider-card ${isReal ? 'is-hidden' : ''}`} aria-label="Sentinel-2 period selector">
-        <div className="period-slider-head">
-          <span className="period-slider-title">Period</span>
-          <span className="period-slider-value">{period.label}</span>
+      {isReal ? (
+        <div className={`period-slider-card ${livePeriods.length ? '' : 'is-hidden'}`} aria-label="Period selector">
+          <div className="period-slider-head">
+            <span className="period-slider-title">Period</span>
+            <span className="period-slider-value">
+              {draftPeriodIndex != null ? livePeriods[draftPeriodIndex]?.label ?? periodLabel : periodLabel}
+            </span>
+          </div>
+          <input
+            className="period-slider-input"
+            type="range" min="0" max={Math.max(0, livePeriods.length - 1)} step="1"
+            value={draftPeriodIndex ?? Math.max(0, liveIndex)}
+            onChange={(e) => setDraftPeriodIndex(Number(e.target.value))}
+            onPointerUp={commitLivePeriod}
+            onPointerCancel={commitLivePeriod}
+            onKeyUp={commitLivePeriod}
+            onBlur={commitLivePeriod}
+          />
+          <div className="period-slider-ticks" style={{ justifyContent: 'space-around' }} aria-hidden="true">
+            {periodMonths(livePeriods).map((m) => <span key={m}>{m}</span>)}
+          </div>
         </div>
-        <input
-          className="period-slider-input"
-          type="range" min="0" max="5" step="1" value={periodIndex}
-          onChange={(e) => onChangePeriod(Number(e.target.value), false)}
-          onMouseUp={(e) => onChangePeriod(Number(e.target.value), true)}
-          onTouchEnd={(e) => onChangePeriod(Number(e.target.value), true)}
-        />
-        <div className="period-slider-ticks" aria-hidden="true">
-          <span>Jun</span><span>Jul</span><span>Aug</span><span>Peak</span><span>Sep</span><span>Oct</span>
+      ) : (
+        <div className="period-slider-card" aria-label="Sentinel-2 period selector">
+          <div className="period-slider-head">
+            <span className="period-slider-title">Period</span>
+            <span className="period-slider-value">{period.label}</span>
+          </div>
+          <input
+            className="period-slider-input"
+            type="range" min="0" max="5" step="1" value={periodIndex}
+            onChange={(e) => onChangePeriod(Number(e.target.value), false)}
+            onMouseUp={(e) => onChangePeriod(Number(e.target.value), true)}
+            onTouchEnd={(e) => onChangePeriod(Number(e.target.value), true)}
+          />
+          <div className="period-slider-ticks" aria-hidden="true">
+            <span>Jun</span><span>Jul</span><span>Aug</span><span>Peak</span><span>Sep</span><span>Oct</span>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="bottomleft">
         <button className={`chip-btn ${isReal ? 'real' : 'illustrative'}`} type="button" aria-pressed={isReal} onClick={onToggleDataMode}>
           <span className="mode-dot" aria-hidden="true" />
-          <span>{isReal ? 'Live data' : 'Real data'}</span>
+          <span>{isReal ? 'Live data' : 'Demo data'}</span>
           <span className="mode-swap" aria-hidden="true">⇄</span>
         </button>
         <span className="chip">Sentinel-2 · Sentinel-5P</span>
