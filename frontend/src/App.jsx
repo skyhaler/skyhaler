@@ -8,7 +8,8 @@ import AboutView from './components/views/AboutView';
 import ReportView from './components/views/ReportView';
 import ThemeFab from './components/ThemeFab';
 import Toast from './components/Toast';
-import { getNo2, getPeriods, getPointRisk, getRisk } from './api';
+import { getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
+import { DEMO_DEFAULT_PERIOD, DEMO_PEAK_PERIOD } from './data/bucharestData';
 import {
   EMPTY_FC,
   computeAmbrosiaRisk,
@@ -34,7 +35,7 @@ export default function App() {
   const [activeView, setActiveView] = useState('map');
   const [isLightMode, setIsLightMode] = useState(false);
   const [dataMode, setDataMode] = useState('illustrative');
-  const [periodIndex, setPeriodIndex] = useState(2);
+  const [periodIndex, setPeriodIndex] = useState(DEMO_DEFAULT_PERIOD);
   const [season, setSeason] = useState('today');
   const [layers, setLayers] = useState({ s2: true, s5p: false });
   // Modul Live: perioadele, straturile și riscul în punctul ales, toate din API.
@@ -45,6 +46,8 @@ export default function App() {
   const [chosenPeriodId, setChosenPeriodId] = useState(null);
   const [layersResult, setLayersResult] = useState(null); // { key, risk, no2, error }
   const [pointResult, setPointResult] = useState(null); // { key, status: ok | none | error, data }
+  const [livePeakId, setLivePeakId] = useState(null); // decada cu cele mai multe celule „high”
+  const peakRequestRef = useRef(null);
   const [kpiWaiting, setKpiWaiting] = useState(13);
   const [toastMsg, setToastMsg] = useState('');
 
@@ -219,16 +222,57 @@ export default function App() {
     );
   };
 
-  const handleChangeLivePeriod = (idx, notify) => {
-    const p = livePeriods[idx];
-    if (!p) return;
-    setChosenPeriodId(p.id);
-    if (notify) showToast(`Period: ${p.label}.`);
+  // useCallback: îl folosește și redarea automată (▶) din MapPanels, într-un effect.
+  const handleChangeLivePeriod = useCallback(
+    (idx, notify) => {
+      const p = livePeriods[idx];
+      if (!p) return;
+      setChosenPeriodId(p.id);
+      if (notify) showToast(`Period: ${p.label}.`);
+    },
+    [livePeriods, showToast]
+  );
+
+  // „Peak” în Live: decada cu cele mai multe celule „high”. O singură cerere pe tot sezonul
+  // (celulele vin ordonate după risc, deci toate cele „high” intră în primele 50 000);
+  // rezultatul se ține minte pentru apăsările următoare.
+  const jumpToLivePeak = async () => {
+    if (livePeakId != null) {
+      setChosenPeriodId(livePeakId);
+      const p = livePeriods.find((x) => x.id === livePeakId);
+      if (p) showToast(`Peak period: ${p.label}.`);
+      return;
+    }
+    if (!livePeriods.length) return;
+    peakRequestRef.current?.abort();
+    const controller = new AbortController();
+    peakRequestRef.current = controller;
+    showToast('Finding the period with the most high-risk cells…');
+    try {
+      const seasonCells = await getRiskRange(livePeriods[0].start_date, livePeriods[livePeriods.length - 1].end_date, {
+        signal: controller.signal,
+      });
+      const counts = new Map();
+      seasonCells.features.forEach(({ properties: { risk_level: level, period_id: id } }) => {
+        if (level === 'high') counts.set(id, (counts.get(id) ?? 0) + 1);
+      });
+      if (!counts.size) {
+        showToast('No high-risk cells in any period.');
+        return;
+      }
+      const [peakId, highCells] = [...counts].reduce((best, entry) => (entry[1] > best[1] ? entry : best));
+      setLivePeakId(peakId);
+      setChosenPeriodId(peakId);
+      const p = livePeriods.find((x) => x.id === peakId);
+      showToast(`Peak period: ${p?.label ?? peakId} · ${highCells.toLocaleString()} high-risk cells.`);
+    } catch (error) {
+      if (error.name !== 'AbortError') showToast('Could not find the peak period — check that the backend is running.');
+    }
   };
 
   const handleChangePeriod = (idx, notify) => {
     setPeriodIndex(idx);
-    setSeason(idx === 3 ? 'peak' : 'today');
+    setSeason(idx === DEMO_PEAK_PERIOD ? 'peak' : 'today');
     if (notify) {
       const p = getPeriod(idx);
       showToast(`Period: ${p.label} (${p.desc}).`);
@@ -236,9 +280,20 @@ export default function App() {
   };
 
   const handleChangeSeason = (nextSeason) => {
+    if (isLive) {
+      // Live: „Latest” = ultima decadă încărcată, „Peak” = decada cu cele mai multe celule „high”.
+      if (nextSeason === 'peak') {
+        jumpToLivePeak();
+      } else if (livePeriods.length) {
+        const last = livePeriods[livePeriods.length - 1];
+        setChosenPeriodId(last.id);
+        showToast(`Latest period: ${last.label}.`);
+      }
+      return;
+    }
     setSeason(nextSeason);
     if (dataMode === 'illustrative') {
-      setPeriodIndex(nextSeason === 'peak' ? 3 : 2);
+      setPeriodIndex(nextSeason === 'peak' ? DEMO_PEAK_PERIOD : DEMO_DEFAULT_PERIOD);
     }
     showToast(
       nextSeason === 'peak'
@@ -282,6 +337,7 @@ export default function App() {
           onChangeSeason={handleChangeSeason}
           livePeriods={livePeriods}
           livePeriodId={livePeriodId}
+          livePeakId={livePeakId}
           onChangeLivePeriod={handleChangeLivePeriod}
           liveStatus={liveStatus}
           livePoint={livePoint}

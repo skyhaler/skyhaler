@@ -52,6 +52,13 @@ export function getRisk(periodId, { bbox = BUCHAREST_BBOX, signal } = {}) {
   return getJson(`/api/v1/risk?${query}`, signal);
 }
 
+// Celulele de risc din toate perioadele care se suprapun cu intervalul dat, cele mai riscante
+// primele (max. `limit`). Folosit pentru a găsi decada cu cele mai multe celule „high”.
+export function getRiskRange(startDate, endDate, { bbox = BUCHAREST_BBOX, limit = 50000, signal } = {}) {
+  const query = new URLSearchParams({ ...bbox, start_date: startDate, end_date: endDate, limit });
+  return getJson(`/api/v1/risk?${query}`, signal);
+}
+
 // Pixelii NO2 (grila nativă Sentinel-5P, ~1,1 km) pentru o perioadă, ca GeoJSON.
 export function getNo2(periodId, { bbox = BUCHAREST_BBOX, signal } = {}) {
   const query = new URLSearchParams({ ...bbox, period_id: periodId });

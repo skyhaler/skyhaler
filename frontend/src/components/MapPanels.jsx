@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
-import { PLACE_OPTIONS, RISK_META, places } from '../data/bucharestData';
+
+// Redarea automată a sezonului: cât stă fiecare decadă pe ecran după ce s-a încărcat.
+const PLAY_STEP_MS = 1800;
+import { PLACE_OPTIONS, RISK_META, S2_PERIODS, places } from '../data/bucharestData';
 import { formatDistanceMeters, getPeriod, isInsideBucharest, periodMonths } from '../utils/geoUtils';
 
 export default function MapPanels({
   selectedPoint, riskLevel, no2Info, nearestHR, layers, setLayers, dataMode,
   onToggleDataMode, periodIndex, onChangePeriod, season, onChangeSeason,
-  livePeriods, livePeriodId, onChangeLivePeriod, liveStatus, livePoint,
+  livePeriods, livePeriodId, livePeakId, onChangeLivePeriod, liveStatus, livePoint,
   onSelectLocation, mapRef, showToast,
 }) {
   const [searchValue, setSearchValue] = useState(`${selectedPoint.name}, Bucharest`);
@@ -14,6 +17,7 @@ export default function MapPanels({
   // Poziția slider-ului Live cât timp e tras: se mută doar eticheta, iar perioada (și cererile
   // la API) se aplică la eliberare, nu la fiecare decadă traversată.
   const [draftPeriodIndex, setDraftPeriodIndex] = useState(null);
+  const [playing, setPlaying] = useState(false);
 
   useEffect(() => {
     // Pentru „Near …” căutarea arată coordonatele: textul cu numele cartierului ar muta
@@ -65,6 +69,35 @@ export default function MapPanels({
   };
 
   const isReal = dataMode === 'real';
+  const liveIndexNow = livePeriods.findIndex((p) => p.id === livePeriodId);
+  const lastLiveIndex = livePeriods.length - 1;
+
+  // ▶: după ce decada curentă s-a încărcat, trece la următoarea; se oprește la ultima.
+  useEffect(() => {
+    if (!playing || !isReal || liveStatus !== 'ready') return undefined;
+    const timer = setTimeout(() => {
+      if (liveIndexNow >= lastLiveIndex) setPlaying(false);
+      else onChangeLivePeriod(liveIndexNow + 1, false);
+    }, PLAY_STEP_MS);
+    return () => clearTimeout(timer);
+  }, [playing, isReal, liveStatus, liveIndexNow, lastLiveIndex, onChangeLivePeriod]);
+
+  const togglePlay = () => {
+    if (playing) {
+      setPlaying(false);
+      return;
+    }
+    if (liveIndexNow >= lastLiveIndex) onChangeLivePeriod(0, false); // de la capăt
+    setPlaying(true);
+  };
+
+  // Butoanele „Season view”: în Live sunt active după perioada afișată, nu după o stare separată.
+  const liveSeasonActive =
+    livePeriodId == null ? null
+      : livePeriodId === livePeakId ? 'peak'
+        : livePeriodId === livePeriods[lastLiveIndex]?.id ? 'today'
+          : null;
+  const seasonActive = isReal ? liveSeasonActive : season;
 
   // Aplică poziția slider-ului: la eliberarea mouse-ului / degetului, la tastatură (săgeți)
   // și, ca plasă de siguranță, la pierderea focusului. Fără cerere dacă perioada nu s-a schimbat.
@@ -158,10 +191,18 @@ export default function MapPanels({
 
         <div className="label" style={{ marginTop: 16 }}>Season view</div>
         <div className="segment" role="group" aria-label="Season view">
-          <button className={season === 'today' ? 'active' : ''} onClick={() => onChangeSeason('today')}>Today</button>
-          <button className={season === 'peak' ? 'active' : ''} onClick={() => onChangeSeason('peak')}>Peak zones</button>
+          <button className={seasonActive === 'today' ? 'active' : ''} onClick={() => { setPlaying(false); onChangeSeason('today'); }}>
+            {isReal ? 'Latest' : 'Today'}
+          </button>
+          <button className={seasonActive === 'peak' ? 'active' : ''} onClick={() => { setPlaying(false); onChangeSeason('peak'); }}>
+            {isReal ? 'Peak' : 'Peak zones'}
+          </button>
         </div>
-        <p className="hint" style={{ margin: '8px 0 14px' }}>Peak zones show where risk is usually highest in August–September.</p>
+        <p className="hint" style={{ margin: '8px 0 14px' }}>
+          {isReal
+            ? 'Latest shows the last dekad loaded; Peak jumps to the dekad with the most high-risk cells. Press ▶ on the period slider to play the season.'
+            : 'Peak zones show where risk is usually highest in August–September.'}
+        </p>
 
         <div className="label">Pollen risk</div>
         <div className="legend" aria-hidden="true" />
@@ -242,7 +283,22 @@ export default function MapPanels({
       {isReal ? (
         <div className={`period-slider-card ${livePeriods.length ? '' : 'is-hidden'}`} aria-label="Period selector">
           <div className="period-slider-head">
-            <span className="period-slider-title">Period</span>
+            <span className="period-slider-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={playing ? 'Pause the season' : 'Play the season'}
+                title={playing ? 'Pause' : 'Play the season dekad by dekad'}
+                style={{
+                  cursor: 'pointer', lineHeight: 1, padding: '2px 7px', fontSize: 10,
+                  color: 'var(--text-primary)', background: 'transparent',
+                  border: '1px solid var(--border-panel)', borderRadius: 8,
+                }}
+              >
+                {playing ? '⏸' : '▶'}
+              </button>
+              Period
+            </span>
             <span className="period-slider-value">
               {draftPeriodIndex != null ? livePeriods[draftPeriodIndex]?.label ?? periodLabel : periodLabel}
             </span>
@@ -251,7 +307,10 @@ export default function MapPanels({
             className="period-slider-input"
             type="range" min="0" max={Math.max(0, livePeriods.length - 1)} step="1"
             value={draftPeriodIndex ?? Math.max(0, liveIndex)}
-            onChange={(e) => setDraftPeriodIndex(Number(e.target.value))}
+            onChange={(e) => {
+              setPlaying(false);
+              setDraftPeriodIndex(Number(e.target.value));
+            }}
             onPointerUp={commitLivePeriod}
             onPointerCancel={commitLivePeriod}
             onKeyUp={commitLivePeriod}
@@ -269,19 +328,19 @@ export default function MapPanels({
           </div>
           <input
             className="period-slider-input"
-            type="range" min="0" max="5" step="1" value={periodIndex}
+            type="range" min="0" max={S2_PERIODS.length - 1} step="1" value={periodIndex}
             onChange={(e) => onChangePeriod(Number(e.target.value), false)}
             onMouseUp={(e) => onChangePeriod(Number(e.target.value), true)}
             onTouchEnd={(e) => onChangePeriod(Number(e.target.value), true)}
           />
           <div className="period-slider-ticks" aria-hidden="true">
-            <span>Jun</span><span>Jul</span><span>Aug</span><span>Peak</span><span>Sep</span><span>Oct</span>
+            {S2_PERIODS.map((p) => <span key={p.key}>{p.tick}</span>)}
           </div>
         </div>
       )}
 
       <div className="bottomleft">
-        <button className={`chip-btn ${isReal ? 'real' : 'illustrative'}`} type="button" aria-pressed={isReal} onClick={onToggleDataMode}>
+        <button className={`chip-btn ${isReal ? 'real' : 'illustrative'}`} type="button" aria-pressed={isReal} onClick={() => { setPlaying(false); onToggleDataMode(); }}>
           <span className="mode-dot" aria-hidden="true" />
           <span>{isReal ? 'Live data' : 'Demo data'}</span>
           <span className="mode-swap" aria-hidden="true">⇄</span>
