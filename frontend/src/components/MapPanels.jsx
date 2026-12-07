@@ -11,6 +11,9 @@ export default function MapPanels({
   const [searchValue, setSearchValue] = useState(`${selectedPoint.name}, Bucharest`);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [locating, setLocating] = useState(false);
+  // Poziția slider-ului Live cât timp e tras: se mută doar eticheta, iar perioada (și cererile
+  // la API) se aplică la eliberare, nu la fiecare decadă traversată.
+  const [draftPeriodIndex, setDraftPeriodIndex] = useState(null);
 
   useEffect(() => {
     // Pentru „Near …” căutarea arată coordonatele: textul cu numele cartierului ar muta
@@ -62,6 +65,14 @@ export default function MapPanels({
   };
 
   const isReal = dataMode === 'real';
+
+  // Aplică poziția slider-ului: la eliberarea mouse-ului / degetului, la tastatură (săgeți)
+  // și, ca plasă de siguranță, la pierderea focusului. Fără cerere dacă perioada nu s-a schimbat.
+  const commitLivePeriod = (e) => {
+    const idx = Number(e.currentTarget.value);
+    setDraftPeriodIndex(null);
+    if (livePeriods[idx] && livePeriods[idx].id !== livePeriodId) onChangeLivePeriod(idx, true);
+  };
   const period = getPeriod(periodIndex);
   const inBucharest = isInsideBucharest(selectedPoint);
   const riskInfo = RISK_META[riskLevel];
@@ -232,14 +243,19 @@ export default function MapPanels({
         <div className={`period-slider-card ${livePeriods.length ? '' : 'is-hidden'}`} aria-label="Period selector">
           <div className="period-slider-head">
             <span className="period-slider-title">Period</span>
-            <span className="period-slider-value">{periodLabel}</span>
+            <span className="period-slider-value">
+              {draftPeriodIndex != null ? livePeriods[draftPeriodIndex]?.label ?? periodLabel : periodLabel}
+            </span>
           </div>
           <input
             className="period-slider-input"
-            type="range" min="0" max={Math.max(0, livePeriods.length - 1)} step="1" value={Math.max(0, liveIndex)}
-            onChange={(e) => onChangeLivePeriod(Number(e.target.value), false)}
-            onMouseUp={(e) => onChangeLivePeriod(Number(e.target.value), true)}
-            onTouchEnd={(e) => onChangeLivePeriod(Number(e.target.value), true)}
+            type="range" min="0" max={Math.max(0, livePeriods.length - 1)} step="1"
+            value={draftPeriodIndex ?? Math.max(0, liveIndex)}
+            onChange={(e) => setDraftPeriodIndex(Number(e.target.value))}
+            onPointerUp={commitLivePeriod}
+            onPointerCancel={commitLivePeriod}
+            onKeyUp={commitLivePeriod}
+            onBlur={commitLivePeriod}
           />
           <div className="period-slider-ticks" style={{ justifyContent: 'space-around' }} aria-hidden="true">
             {periodMonths(livePeriods).map((m) => <span key={m}>{m}</span>)}

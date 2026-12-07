@@ -75,21 +75,19 @@ export default function App() {
   const periodsLoaded = periodsResult != null && !periodsResult.error;
   useEffect(() => {
     if (liveRequest === 0 || periodsLoaded) return undefined;
-    let cancelled = false;
-    getPeriods()
+    const controller = new AbortController();
+    getPeriods({ signal: controller.signal })
       .then((periods) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         const sorted = [...periods]
           .sort((a, b) => a.start_date.localeCompare(b.start_date))
           .map((p) => ({ ...p, label: formatPeriodLabel(p) }));
         setPeriodsResult({ request: liveRequest, periods: sorted, error: null });
       })
       .catch((error) => {
-        if (!cancelled) setPeriodsResult({ request: liveRequest, periods: NO_PERIODS, error });
+        if (!controller.signal.aborted) setPeriodsResult({ request: liveRequest, periods: NO_PERIODS, error });
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [liveRequest, periodsLoaded]);
 
   const livePeriods = periodsResult?.periods ?? NO_PERIODS;
@@ -100,21 +98,21 @@ export default function App() {
   const layersKey = isLive && livePeriodId != null ? `${livePeriodId}|${liveRequest}` : null;
   useEffect(() => {
     if (layersKey == null) return undefined;
-    let cancelled = false;
-    Promise.all([getRisk(livePeriodId), getNo2(livePeriodId)])
+    // Cererea pentru o perioadă depășită se oprește (abort), nu doar se ignoră.
+    const controller = new AbortController();
+    const { signal } = controller;
+    Promise.all([getRisk(livePeriodId, { signal }), getNo2(livePeriodId, { signal })])
       .then(([risk, no2]) => {
-        if (cancelled) return;
+        if (signal.aborted) return;
         setLayersResult({ key: layersKey, risk, no2, error: null });
         if (risk.truncated) {
           showToast(`Map truncated: showing only the ${risk.count.toLocaleString()} highest-risk cells.`);
         }
       })
       .catch((error) => {
-        if (!cancelled) setLayersResult({ key: layersKey, risk: EMPTY_FC, no2: EMPTY_FC, error });
+        if (!signal.aborted) setLayersResult({ key: layersKey, risk: EMPTY_FC, no2: EMPTY_FC, error });
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [layersKey, livePeriodId, showToast]);
 
   // 3. Riscul în punctul ales (click pe hartă, căutare, locația curentă).
@@ -124,19 +122,18 @@ export default function App() {
       : null;
   useEffect(() => {
     if (pointKey == null) return undefined;
-    let cancelled = false;
-    getPointRisk(selectedPoint.lng, selectedPoint.lat, livePeriodId)
+    const controller = new AbortController();
+    const { signal } = controller;
+    getPointRisk(selectedPoint.lng, selectedPoint.lat, livePeriodId, { signal })
       .then((data) => {
-        if (!cancelled) setPointResult({ key: pointKey, status: 'ok', data });
+        if (!signal.aborted) setPointResult({ key: pointKey, status: 'ok', data });
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setPointResult({ key: pointKey, status: err.status === 404 ? 'none' : 'error', data: null });
         }
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [pointKey, selectedPoint.lat, selectedPoint.lng, livePeriodId]);
 
   // Stările derivate din răspunsuri.
