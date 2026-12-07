@@ -663,9 +663,8 @@ def test_plots_group_touching_cells_and_rank_per_sector(plots_period: int, secto
 def test_plots_are_cut_at_the_500_m_tile_edge(plots_period: int, sectors) -> None:
     """S1 and S2 touch but lie in different 500 m tiles: two plots, not one."""
     sectors("Sector 1", SECTOR_BOX)
-    plots = (
-        TestClient(app).get("/api/v1/risk/plots", params={"period_id": plots_period}).json()
-    )["plots"]
+    response = TestClient(app).get("/api/v1/risk/plots", params={"period_id": plots_period})
+    plots = response.json()["plots"]
     singles = sorted(p["priority"] for p in plots if p["sector"] == "Sector 1" and p["cells"] == 1)
     assert singles == pytest.approx([0.3, 0.7, 0.9])  # S2, S1, B: none merged
 
