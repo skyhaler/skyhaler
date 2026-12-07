@@ -8,6 +8,7 @@ import {
 } from '../data/bucharestData';
 
 const MPP_Z10 = 54.58;
+const NEAR_PLACE_MAX_M = 3500;
 export const EMPTY_FC = { type: 'FeatureCollection', features: [] };
 
 export function getDistanceMeters(lat1, lng1, lat2, lng2) {
@@ -241,7 +242,12 @@ export function resolveClosestNeighborhood(latlng) {
     }
   });
   if (minD < 1100 && closestKey) {
-    return { name: places[closestKey].label, sector: places[closestKey].sector };
+    return { name: places[closestKey].label, sector: places[closestKey].sector, approx: false };
   }
-  return { name: null, sector: null };
+  // Mai departe de cartierele cunoscute: cel mai apropiat, marcat „Near …”. Sectorul nu se
+  // pune, pentru că la câțiva km distanță punctul poate fi deja în alt sector.
+  if (minD < NEAR_PLACE_MAX_M && closestKey) {
+    return { name: `Near ${places[closestKey].label}`, sector: 'Bucharest', approx: true };
+  }
+  return { name: null, sector: null, approx: false };
 }

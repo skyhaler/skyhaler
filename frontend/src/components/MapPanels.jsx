@@ -13,8 +13,10 @@ export default function MapPanels({
   const [locating, setLocating] = useState(false);
 
   useEffect(() => {
+    // Pentru „Near …” căutarea arată coordonatele: textul cu numele cartierului ar muta
+    // punctul în centrul cartierului la următoarea căutare.
     setSearchValue(
-      selectedPoint.name !== 'Selected point'
+      selectedPoint.name !== 'Selected point' && !selectedPoint.approx
         ? `${selectedPoint.name}, Bucharest`
         : `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}`
     );
@@ -81,7 +83,7 @@ export default function MapPanels({
   const subtitle = !inBucharest
     ? `Outside Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}`
     : selectedPoint.name !== 'Selected point'
-      ? `${selectedPoint.sector} · ${modeTag}`
+      ? `${selectedPoint.approx ? `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}` : selectedPoint.sector} · ${modeTag}`
       : `Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)} · ${modeTag}`;
 
   let guidance = riskInfo.guidance;

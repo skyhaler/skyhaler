@@ -187,12 +187,14 @@ export default function App() {
   const handleSelectLocation = useCallback((latlng, name = null, sector = null, fly = false) => {
     let resolvedName = name;
     let resolvedSector = sector;
+    let approx = false;
 
     if (!resolvedName || resolvedName === 'Current location') {
       const closest = resolveClosestNeighborhood(latlng);
       if (closest.name) {
         resolvedName = closest.name;
         resolvedSector = closest.sector;
+        approx = closest.approx;
       }
     }
 
@@ -201,6 +203,7 @@ export default function App() {
       lng: latlng.lng,
       name: resolvedName || 'Selected point',
       sector: resolvedSector || `${latlng.lat.toFixed(4)}, ${latlng.lng.toFixed(4)}`,
+      approx,
     });
 
     if (fly) {

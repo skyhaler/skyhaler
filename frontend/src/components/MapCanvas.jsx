@@ -87,6 +87,14 @@ const MapCanvas = forwardRef(function MapCanvas(
     showToast(riskToast(selectedPoint, riskLevel, false));
   }, [riskPending, riskLevel, selectedPoint, showToast]);
 
+  // Tooltip-ul deschis (mouse-ul pe marker) se actualizează când sosește riscul,
+  // fără să mai fie nevoie să muți mouse-ul de pe punct și înapoi.
+  useEffect(() => {
+    const tooltip = tooltipRef.current;
+    if (!tooltip?.isOpen()) return;
+    tooltip.setText(`${selectedPoint.name} · Ambrosia risk: ${riskLabel(riskLevel, riskPending)}`);
+  }, [selectedPoint.name, riskLevel, riskPending]);
+
   // Punct nou ales: un mesaj așteptat pentru punctul vechi nu mai e valabil.
   useEffect(() => {
     awaitingRiskRef.current = false;
