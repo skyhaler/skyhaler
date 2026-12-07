@@ -1,3 +1,20 @@
+"""Antrenează clasificatorul Random Forest pentru ambrosia_score (issue #15).
+
+Semnătura sezonieră Sentinel-2 + Sentinel-1 a fiecărui pixel de 10 m -> probabilitatea ca
+pixelul să fie teren ruderal (clasa pozitivă din D002). Poligoanele vin din ``training_polygons``
+(PostGIS; încărcate cu ``load_training_polygons.py``), cu împărțirea train/test pe blocuri
+spațiale deja stabilită acolo.
+
+Scrie:
+- ``<out-dir>/<YYYY-MM-DD_YYYY-MM-DD>/score.tif`` pentru fiecare decadă (aranjamentul cerut de
+  ``load_results.py``; ``no2.tif`` se adaugă separat, ca la ``compute_ambrosia_score.py``);
+- ``<out-dir>/ambrosia_probability.tif`` (probabilitatea sezonieră, fără greutatea decadei);
+- ``<out-dir>/ambrosia_rf.joblib`` (modelul antrenat + numele caracteristicilor);
+- rândul ``model_runs`` (parametri, hiperparametri, metrici pe setul de test).
+
+Apoi: load_results.py --data-dir <out-dir> --model-version rf-v2
+"""
+
 from __future__ import annotations
 
 import argparse

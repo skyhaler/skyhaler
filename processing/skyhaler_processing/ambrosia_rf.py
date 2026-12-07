@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-MODEL_VERSION = "rf-v1"
+MODEL_VERSION = "rf-v2"
 POSITIVE_LABEL = "ruderal"  # the one positive D002 class; all others are negatives
 NODATA = -9999.0
 DECISION_THRESHOLD = 0.5
