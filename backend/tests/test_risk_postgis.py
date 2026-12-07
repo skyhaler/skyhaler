@@ -532,3 +532,166 @@ def test_cached_response_is_dropped_after_new_cells_are_loaded(seeded_db: int) -
     assert after.headers["x-cache"] == "MISS"
     assert after.json()["count"] == 1
     assert after.json()["features"][0]["properties"]["risk_level"] == "low"
+
+
+# --- /risk/periods high_cells, /risk/point sector, /risk/plots (issue #26) -------------
+
+
+def _execute(sql: str, params: tuple = ()) -> list[tuple]:
+    url = DATABASE_URL.replace("+psycopg2", "")
+    with psycopg2.connect(url) as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall() if cur.description else []
+        conn.commit()
+    return rows
+
+
+@pytest.fixture
+def sectors():
+    """Empty ``sectors`` table; returns a helper inserting a sector from WKT."""
+    _execute("TRUNCATE TABLE sectors RESTART IDENTITY;")
+
+    def add(name: str, wkt: str) -> None:
+        _execute(
+            "INSERT INTO sectors (name, geom) VALUES (%s, ST_Multi(ST_GeomFromText(%s, 4326)));",
+            (name, wkt),
+        )
+
+    yield add
+    _execute("TRUNCATE TABLE sectors RESTART IDENTITY;")
+
+
+# Plots are cut on a 500 m grid in UTM 35N (EPSG:32635), so the test cells are built in
+# that projection: 100 m squares placed relative to a tile corner (TILE_X0, TILE_Y0 are
+# multiples of 500 m, near central Bucharest), then transformed to EPSG:4326.
+TILE_X0 = 428_000
+TILE_Y0 = 4_919_000
+
+
+def _utm_cell(x0: float, y0: float, size: float = 100) -> str:
+    """SQL for a ``size`` m square at (TILE_X0 + x0, TILE_Y0 + y0), in EPSG:4326."""
+    x, y = TILE_X0 + x0, TILE_Y0 + y0
+    return f"ST_Transform(ST_MakeEnvelope({x}, {y}, {x + size}, {y + size}, 32635), 4326)"
+
+
+@pytest.fixture
+def plots_period(seeded_db: int) -> int:
+    """One period with, inside SECTOR_BOX:
+    - A: two touching high cells in the same 500 m tile (one plot, 2 cells, priority 1.1);
+    - B: a lone high cell in that tile, 150 m away (risk 0.9);
+    - a medium cell touching A (not high: ignored);
+    - S1 / S2: two touching high cells on either side of a tile edge (two plots);
+    and one high cell ~25 km east, outside SECTOR_BOX.
+    """
+    (period_id,) = _execute(
+        "INSERT INTO periods (start_date, end_date, label) "
+        "VALUES ('2025-08-11', '2025-08-20', 'plots') RETURNING id;"
+    )[0]
+    cells = [
+        (_utm_cell(100, 100), 0.5, "high"),  # A
+        (_utm_cell(200, 100), 0.6, "high"),  # A, shares an edge with the previous one
+        (_utm_cell(100, 350), 0.9, "high"),  # B
+        (_utm_cell(300, 100), 0.2, "medium"),  # touches A, not high
+        (_utm_cell(1400, 100), 0.7, "high"),  # S1: tile 2 (centre at x = 1450)
+        (_utm_cell(1500, 100), 0.3, "high"),  # S2: tile 3 (centre at x = 1550), touches S1
+        (_utm_cell(25_000, 100), 0.4, "high"),  # outside SECTOR_BOX
+    ]
+    for geom_sql, risk, level in cells:
+        _execute(
+            "INSERT INTO risk_cells (geom, period_id, ambrosia_score, no2_normalized, "
+            "risk_value, risk_level, model_version) "
+            f"VALUES ({geom_sql}, %s, %s, NULL, %s, %s, 'v2');",
+            (period_id, risk, risk, level),
+        )
+    return period_id
+
+
+SECTOR_BOX = _box(25.9, 44.3, 26.3, 44.6)
+
+
+def test_periods_report_high_cells(seeded_db: int, second_period: int) -> None:
+    periods = TestClient(app).get("/api/v1/risk/periods").json()["periods"]
+    counts = {p["id"]: p["high_cells"] for p in periods}
+    assert counts == {seeded_db: 1, second_period: 0}
+
+
+def test_point_reports_its_sector(seeded_db: int, sectors) -> None:
+    sectors("Sector 1", _box(25.9, 44.3, 26.2, 44.6))
+    data = (
+        TestClient(app)
+        .get("/api/v1/risk/point", params={"lon": 26.05, "lat": 44.45, "period_id": seeded_db})
+        .json()
+    )
+    assert data["sector"] == "Sector 1"
+
+
+def test_point_sector_is_null_without_sectors(seeded_db: int, sectors) -> None:
+    data = (
+        TestClient(app)
+        .get("/api/v1/risk/point", params={"lon": 26.05, "lat": 44.45, "period_id": seeded_db})
+        .json()
+    )
+    assert data["sector"] is None
+
+
+def test_plots_group_touching_cells_and_rank_per_sector(plots_period: int, sectors) -> None:
+    sectors("Sector 1", SECTOR_BOX)
+    response = TestClient(app).get("/api/v1/risk/plots", params={"period_id": plots_period})
+    assert response.status_code == 200
+    plots = response.json()["plots"]
+
+    in_sector = [p for p in plots if p["sector"] == "Sector 1"]
+    # A (2 cells), B, S1, S2, ranked by priority = sum of risk_value.
+    assert [(p["rank"], p["cells"]) for p in in_sector] == [(1, 2), (2, 1), (3, 1), (4, 1)]
+    assert [p["priority"] for p in in_sector] == pytest.approx([1.1, 0.9, 0.7, 0.3])
+    plot_a = in_sector[0]
+    assert plot_a["max_risk"] == pytest.approx(0.6)
+    assert plot_a["mean_risk"] == pytest.approx(0.55)
+    # Areas are geodesic, in hectares: a 100 m UTM square is ~1 ha.
+    assert plot_a["area_ha"] == pytest.approx(2.0, rel=0.01)
+    assert in_sector[1]["area_ha"] == pytest.approx(1.0, rel=0.01)
+    # The anchor point lies inside the plot's bbox.
+    minx, miny, maxx, maxy = plot_a["bbox"]
+    assert minx <= plot_a["lon"] <= maxx and miny <= plot_a["lat"] <= maxy
+
+    outside = [p for p in plots if p["sector"] is None]
+    assert [(p["rank"], p["cells"]) for p in outside] == [(1, 1)]
+    assert plots[-1]["sector"] is None  # unassigned plots come last
+
+
+def test_plots_are_cut_at_the_500_m_tile_edge(plots_period: int, sectors) -> None:
+    """S1 and S2 touch but lie in different 500 m tiles: two plots, not one."""
+    sectors("Sector 1", SECTOR_BOX)
+    response = TestClient(app).get("/api/v1/risk/plots", params={"period_id": plots_period})
+    plots = response.json()["plots"]
+    singles = sorted(p["priority"] for p in plots if p["sector"] == "Sector 1" and p["cells"] == 1)
+    assert singles == pytest.approx([0.3, 0.7, 0.9])  # S2, S1, B: none merged
+
+
+def test_plots_per_sector_and_sector_filter(plots_period: int, sectors) -> None:
+    sectors("Sector 1", SECTOR_BOX)
+    client = TestClient(app)
+    top = client.get(
+        "/api/v1/risk/plots", params={"period_id": plots_period, "per_sector": 1}
+    ).json()["plots"]
+    assert [(p["sector"], p["cells"]) for p in top] == [("Sector 1", 2), (None, 1)]
+
+    only = client.get(
+        "/api/v1/risk/plots", params={"period_id": plots_period, "sector": "Sector 1"}
+    ).json()["plots"]
+    assert {p["sector"] for p in only} == {"Sector 1"}
+    assert len(only) == 4
+
+
+def test_plots_without_sectors_are_unassigned(plots_period: int, sectors) -> None:
+    response = TestClient(app).get("/api/v1/risk/plots", params={"period_id": plots_period})
+    plots = response.json()["plots"]
+    assert {p["sector"] for p in plots} == {None}
+    assert sorted(p["cells"] for p in plots) == [1, 1, 1, 1, 2]
+
+
+def test_plots_unknown_period_is_empty(seeded_db: int, sectors) -> None:
+    response = TestClient(app).get("/api/v1/risk/plots", params={"period_id": 999999})
+    assert response.status_code == 200
+    assert response.json()["plots"] == []

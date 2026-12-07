@@ -65,6 +65,13 @@ export function getNo2(periodId, { bbox = BUCHAREST_BBOX, signal } = {}) {
   return getJson(`/api/v1/risk/no2?${query}`, signal);
 }
 
+// Terenurile cu risc mare ale unei perioade, ordonate pe sectoare (issue #26).
+// perSector mare = toate terenurile (pentru totaluri); pagina afișează doar primele.
+export function getPlots(periodId, { perSector = 200, signal } = {}) {
+  const query = new URLSearchParams({ period_id: periodId, per_sector: perSector });
+  return getJson(`/api/v1/risk/plots?${query}`, signal);
+}
+
 // Riscul într-un punct + distanța până la cea mai apropiată celulă cu risc mare.
 export function getPointRisk(lon, lat, periodId, { signal } = {}) {
   const query = new URLSearchParams({ lon, lat, period_id: periodId });

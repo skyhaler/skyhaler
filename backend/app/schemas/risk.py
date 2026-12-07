@@ -14,6 +14,8 @@ class PeriodResponse(BaseModel):
     start_date: date
     end_date: date
     label: str
+    # Number of high-risk cells in the period (0 when it has none).
+    high_cells: int = 0
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -96,6 +98,34 @@ class PointRiskResponse(BaseModel):
     nearest_high_risk_m: float | None
     model_version: str
     period_id: int
+    # Bucharest sector containing the point (OpenStreetMap, ODbL); None outside the
+    # sectors or when none are loaded.
+    sector: str | None = None
+
+
+class PlotResponse(BaseModel):
+    """A high-risk plot: touching high-risk cells of one period, merged (issue #26)."""
+
+    sector: str | None
+    # 1 = highest priority within its sector.
+    rank: int
+    cells: int
+    area_ha: float
+    max_risk: float
+    mean_risk: float
+    # Sum of risk_value over the plot's cells: a risk-weighted area, used for the ranking.
+    priority: float
+    # A point guaranteed to lie on the plot (for "zoom to plot" / labels).
+    lon: float
+    lat: float
+    # [minx, miny, maxx, maxy] in EPSG:4326.
+    bbox: list[float]
+
+
+class PlotsResponse(BaseModel):
+    period_id: int
+    per_sector: int
+    plots: list[PlotResponse]
 
 
 class BBoxQuery(BaseModel):

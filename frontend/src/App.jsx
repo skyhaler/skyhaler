@@ -109,7 +109,7 @@ export default function App() {
         if (signal.aborted) return;
         setLayersResult({ key: layersKey, risk, no2, error: null });
         if (risk.truncated) {
-          showToast(`Map truncated: showing only the ${risk.count.toLocaleString()} highest-risk cells.`);
+          showToast(`Map truncated: showing only the ${risk.count.toLocaleString('en-US')} highest-risk cells.`);
         }
       })
       .catch((error) => {
@@ -233,16 +233,48 @@ export default function App() {
     [livePeriods, showToast]
   );
 
+  // Decada cu cele mai multe celule „high”, direct din `high_cells` (null dacă backend-ul
+  // nu trimite câmpul sau nu există nicio celulă „high”).
+  const countedPeakPeriod = useMemo(() => {
+    if (!livePeriods.length || livePeriods.some((p) => typeof p.high_cells !== 'number')) return null;
+    const peak = livePeriods.reduce((best, p) => (p.high_cells > best.high_cells ? p : best));
+    return peak.high_cells > 0 ? peak : null;
+  }, [livePeriods]);
+  const peakPeriodId = countedPeakPeriod?.id ?? livePeakId;
+
+  // Din „For city halls”: harta în Live, pe decada terenului, centrată pe el.
+  const handleShowPlot = (plot, periodId) => {
+    if (dataMode !== 'real') {
+      setDataMode('real');
+      setLiveRequest((n) => n + 1);
+    }
+    setChosenPeriodId(periodId);
+    setActiveView('map');
+    handleSelectLocation({ lat: plot.lat, lng: plot.lon }, `Plot ${plot.id}`, plot.sector);
+    // Harta e redimensionată la revenirea pe ea (MapCanvas, ~100 ms); zborul vine după.
+    setTimeout(() => mapRef.current?.flyTo(plot.lon, plot.lat, 15), 250);
+    showToast(`Plot ${plot.id} · ${plot.sector} · ${plot.area_ha.toFixed(1)} ha.`);
+  };
+
   // „Peak” în Live: decada cu cele mai multe celule „high”. O singură cerere pe tot sezonul
   // (celulele vin ordonate după risc, deci toate cele „high” intră în primele 50 000);
   // rezultatul se ține minte pentru apăsările următoare.
   const jumpToLivePeak = async () => {
+    // Backend-ul trimite `high_cells` în /risk/periods (#26): decada de vârf se află imediat.
+    if (countedPeakPeriod) {
+      setChosenPeriodId(countedPeakPeriod.id);
+      showToast(
+        `Peak period: ${countedPeakPeriod.label} · ${countedPeakPeriod.high_cells.toLocaleString('en-US')} high-risk cells.`
+      );
+      return;
+    }
     if (livePeakId != null) {
       setChosenPeriodId(livePeakId);
       const p = livePeriods.find((x) => x.id === livePeakId);
       if (p) showToast(`Peak period: ${p.label}.`);
       return;
     }
+    // Rezervă pentru un backend fără `high_cells`: numărătoarea din celulele întregului sezon.
     if (!livePeriods.length) return;
     peakRequestRef.current?.abort();
     const controller = new AbortController();
@@ -264,7 +296,7 @@ export default function App() {
       setLivePeakId(peakId);
       setChosenPeriodId(peakId);
       const p = livePeriods.find((x) => x.id === peakId);
-      showToast(`Peak period: ${p?.label ?? peakId} · ${highCells.toLocaleString()} high-risk cells.`);
+      showToast(`Peak period: ${p?.label ?? peakId} · ${highCells.toLocaleString('en-US')} high-risk cells.`);
     } catch (error) {
       if (error.name !== 'AbortError') showToast('Could not find the peak period — check that the backend is running.');
     }
@@ -337,7 +369,7 @@ export default function App() {
           onChangeSeason={handleChangeSeason}
           livePeriods={livePeriods}
           livePeriodId={livePeriodId}
-          livePeakId={livePeakId}
+          livePeakId={peakPeriodId}
           onChangeLivePeriod={handleChangeLivePeriod}
           liveStatus={liveStatus}
           livePoint={livePoint}
@@ -352,7 +384,7 @@ export default function App() {
       )}
 
       {activeView === 'city' && (
-        <CityHallsView kpiWaiting={kpiWaiting} showToast={showToast} />
+        <CityHallsView kpiWaiting={kpiWaiting} showToast={showToast} onShowPlot={handleShowPlot} />
       )}
 
       {activeView === 'about' && <AboutView />}

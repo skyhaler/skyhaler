@@ -1,59 +1,157 @@
-import { useState } from 'react';
-import { INITIAL_CITY_PLOTS } from '../../data/bucharestData';
+import { useEffect, useMemo, useState } from 'react';
+import { getPeriods, getPlots } from '../../api';
+import { formatPeriodLabel, resolveClosestNeighborhood } from '../../utils/geoUtils';
 
 const SECTORS = ['all', 'Sector 1', 'Sector 2', 'Sector 3', 'Sector 4', 'Sector 5', 'Sector 6'];
+// Rânduri afișate: primele N terenuri din fiecare sector (sau din toate, la „All sectors”).
+const ROWS_PER_SECTOR = 10;
+const ROWS_ALL = 30;
 
-export default function CityHallsView({ kpiWaiting, showToast }) {
-  const [plots, setPlots] = useState(INITIAL_CITY_PLOTS);
+// Pașii de lucru pe un teren. Se țin doar în sesiunea din browser: nu există încă o bază
+// a primăriilor în care să fie salvați.
+const WORKFLOW = {
+  'Schedule check': { status: 'Inspection scheduled', badge: 'status-info', action: 'Confirm ragweed' },
+  'Confirm ragweed': { status: 'Confirmed', badge: 'status-high', action: 'Assign crew' },
+  'Assign crew': { status: 'Crew assigned', badge: 'status-info', action: 'Mark mowed' },
+  'Mark mowed': { status: 'Mowed', badge: 'status-low', action: null },
+};
+const INITIAL_STATE = { status: 'Needs field check', badge: 'status-mod', action: 'Schedule check' };
+
+const sectorCode = (sector) => (sector ? `S${sector.replace(/\D/g, '')}` : 'X');
+const plotId = (plot) => `${sectorCode(plot.sector)}-${String(plot.rank).padStart(2, '0')}`;
+
+function plotPlace(plot) {
+  const near = resolveClosestNeighborhood({ lat: plot.lat, lng: plot.lon });
+  return near.name ?? `${plot.lat.toFixed(4)}, ${plot.lon.toFixed(4)}`;
+}
+
+export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
+  const [periods, setPeriods] = useState(null); // null = se încarcă
+  const [periodId, setPeriodId] = useState(null);
+  const [plotsResult, setPlotsResult] = useState(null); // { periodId, plots, error }
   const [sectorFilter, setSectorFilter] = useState('all');
-  const [kpiConfirmed, setKpiConfirmed] = useState(21);
-  const [kpiMowed, setKpiMowed] = useState(14);
+  const [workflow, setWorkflow] = useState({}); // `${periodId}:${plotId}` → stare
+  const [loadError, setLoadError] = useState(null);
 
-  const handleAction = (plotId) => {
-    setPlots((prev) =>
-      prev.map((plot) => {
-        if (plot.id !== plotId) return plot;
-        if (plot.action === 'Assign crew') {
-          showToast(`Mowing crew assigned to ${plot.id} (${plot.sector}).`);
-          return { ...plot, status: 'Crew assigned', badge: 'status-info', action: 'Mark mowed' };
-        }
-        if (plot.action === 'Mark mowed') {
-          setKpiMowed((n) => n + 1);
-          showToast(`${plot.id} marked as mowed for this season.`);
-          return { ...plot, status: 'Mowed', badge: 'status-low', action: 'View log' };
-        }
-        if (plot.action === 'Schedule check') {
-          showToast(`Field inspection scheduled for ${plot.id} (${plot.sector}).`);
-          return { ...plot, status: 'Inspection scheduled', badge: 'status-info', action: 'Confirm ragweed' };
-        }
-        if (plot.action === 'Confirm ragweed') {
-          setKpiConfirmed((n) => n + 1);
-          showToast(`${plot.id} confirmed as ragweed and escalated for mowing.`);
-          return { ...plot, status: 'Confirmed', badge: 'status-high', action: 'Assign crew' };
-        }
-        showToast(`${plot.id} (${plot.loc}) — Cleared in demo log.`);
-        return plot;
+  // Perioadele (o dată). Implicit: decada cu cele mai multe celule „high”.
+  useEffect(() => {
+    const controller = new AbortController();
+    getPeriods({ signal: controller.signal })
+      .then((list) => {
+        const sorted = [...list]
+          .sort((a, b) => a.start_date.localeCompare(b.start_date))
+          .map((p) => ({ ...p, label: formatPeriodLabel(p) }));
+        setPeriods(sorted);
       })
-    );
-  };
+      .catch((error) => {
+        if (!controller.signal.aborted) setLoadError(error);
+      });
+    return () => controller.abort();
+  }, []);
 
-  const filtered = sectorFilter === 'all' ? plots : plots.filter((p) => p.sector === sectorFilter);
+  const peakPeriodId = useMemo(() => {
+    if (!periods?.length) return null;
+    return periods.reduce((best, p) => ((p.high_cells ?? 0) > (best.high_cells ?? 0) ? p : best)).id;
+  }, [periods]);
+  const activePeriodId = periodId ?? peakPeriodId;
+  const activePeriod = periods?.find((p) => p.id === activePeriodId);
+
+  // Terenurile perioadei alese (toate, ca să fie corecte și totalurile de sus).
+  useEffect(() => {
+    if (activePeriodId == null) return undefined;
+    const controller = new AbortController();
+    getPlots(activePeriodId, { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setPlotsResult({ periodId: activePeriodId, plots: data.plots, error: null });
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setPlotsResult({ periodId: activePeriodId, plots: [], error });
+      });
+    return () => controller.abort();
+  }, [activePeriodId]);
+
+  const loading = !loadError && (periods == null || (activePeriodId != null && plotsResult?.periodId !== activePeriodId));
+  const error = loadError ?? (plotsResult?.periodId === activePeriodId ? plotsResult?.error : null);
+  const plots = useMemo(
+    () => (plotsResult?.periodId === activePeriodId ? plotsResult.plots : []),
+    [plotsResult, activePeriodId]
+  );
+  // Terenurile din afara celor 6 sectoare (marginea hărții) nu intră în listă.
+  const inSectors = useMemo(() => plots.filter((p) => p.sector), [plots]);
+
+  const rows = useMemo(() => {
+    const list =
+      sectorFilter === 'all'
+        ? [...inSectors].sort((a, b) => b.priority - a.priority).slice(0, ROWS_ALL)
+        : inSectors.filter((p) => p.sector === sectorFilter).slice(0, ROWS_PER_SECTOR);
+    return list.map((p) => ({ ...p, id: plotId(p), place: plotPlace(p) }));
+  }, [inSectors, sectorFilter]);
+
+  const stateOf = (plot) => workflow[`${activePeriodId}:${plot.id}`] ?? INITIAL_STATE;
+  const counts = Object.entries(workflow).filter(([key]) => key.startsWith(`${activePeriodId}:`));
+  const confirmed = counts.filter(([, s]) => ['Confirmed', 'Crew assigned', 'Mowed'].includes(s.status)).length;
+  const mowed = counts.filter(([, s]) => s.status === 'Mowed').length;
+  const totalHa = inSectors.reduce((sum, p) => sum + p.area_ha, 0);
+
+  const handleAction = (plot) => {
+    const current = stateOf(plot);
+    const next = WORKFLOW[current.action];
+    if (!next) return;
+    setWorkflow((prev) => ({ ...prev, [`${activePeriodId}:${plot.id}`]: next }));
+    showToast(`${plot.id} (${plot.place}, ${plot.sector}): ${next.status.toLowerCase()}.`);
+  };
 
   return (
     <section className="view active" aria-label="For city halls">
       <h1>For city halls</h1>
-      <p className="subtitle">Bucharest municipal dashboard (PMB &amp; Sectors 1–6) to track detected plots and clean-up.</p>
+      <p className="subtitle">
+        Bucharest municipal dashboard (PMB &amp; Sectors 1–6): the riskiest high-risk plots in each sector,
+        from the satellite risk map (rules-v1, 2023).
+      </p>
 
       <div className="rowstats">
-        <div className="surface stat">Plots detected<strong>48</strong><small>Illustrative demo count</small></div>
+        <div className="surface stat">
+          High-risk plots<strong>{loading ? '…' : inSectors.length.toLocaleString('en-US')}</strong>
+          <small>{activePeriod ? activePeriod.label : 'Selected period'} · up to 25 ha each</small>
+        </div>
+        <div className="surface stat">
+          High-risk area<strong>{loading ? '…' : `${Math.round(totalHa).toLocaleString('en-US')} ha`}</strong>
+          <small>Sum of the plots in Sectors 1–6</small>
+        </div>
         <div className="surface stat">Citizen reports waiting<strong>{kpiWaiting}</strong><small>Illustrative demo count</small></div>
-        <div className="surface stat">Confirmed ragweed<strong>{kpiConfirmed}</strong><small>Illustrative demo count</small></div>
-        <div className="surface stat">Mowed this season<strong>{kpiMowed}</strong><small>Illustrative demo count</small></div>
+        <div className="surface stat">
+          Confirmed / mowed<strong>{confirmed} / {mowed}</strong><small>This browser session only</small>
+        </div>
       </div>
 
       <div className="surface">
-        <strong>Priority plots</strong>
-        <p className="subtitle" style={{ margin: '3px 0 0' }}>Demonstration records for Bucharest sectors; no live municipal database is connected.</p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'baseline', justifyContent: 'space-between' }}>
+          <strong>Priority plots</strong>
+          <label className="subtitle" style={{ margin: 0, display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+            Period
+            <select
+              value={activePeriodId ?? ''}
+              disabled={!periods?.length}
+              onChange={(e) => setPeriodId(Number(e.target.value))}
+              style={{
+                background: 'var(--surface-2)', color: 'var(--text-primary)', borderRadius: 8,
+                border: '1px solid var(--border-strong)', padding: '6px 8px', fontWeight: 700,
+              }}
+            >
+              {(periods ?? []).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}{p.id === peakPeriodId ? ' (peak)' : ''} · {p.high_cells ?? 0} high cells
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="subtitle" style={{ margin: '3px 0 0' }}>
+          A plot is a group of touching 100 m high-risk cells within a 500 m square, ranked in its sector by
+          risk-weighted area. Status changes are kept in this browser session only.
+        </p>
 
         <div className="sector-pills" role="group" aria-label="Filter by Bucharest sector">
           {SECTORS.map((sec) => (
@@ -63,25 +161,46 @@ export default function CityHallsView({ kpiWaiting, showToast }) {
           ))}
         </div>
 
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr><th>Plot</th><th>Location</th><th>Sector</th><th>Area</th><th>Status</th><th>Action</th></tr>
-            </thead>
-            <tbody>
-              {filtered.map((plot) => (
-                <tr key={plot.id}>
-                  <td><b>{plot.id}</b></td>
-                  <td>{plot.loc}</td>
-                  <td>{plot.sector}</td>
-                  <td>{plot.area}</td>
-                  <td><span className={`status ${plot.badge}`}>{plot.status}</span></td>
-                  <td><button className="secondary" onClick={() => handleAction(plot.id)}>{plot.action}</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        {error && <p className="subtitle">Cannot load the plots — check that the backend is running.</p>}
+        {loading && <p className="subtitle">Loading plots…</p>}
+        {!loading && !error && !rows.length && (
+          <p className="subtitle">No high-risk plots {sectorFilter === 'all' ? 'in this period' : `in ${sectorFilter} for this period`}.</p>
+        )}
+
+        {!loading && !error && rows.length > 0 && (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr><th>Plot</th><th>Location</th><th>Sector</th><th>Area</th><th>Max risk</th><th>Status</th><th>Action</th></tr>
+              </thead>
+              <tbody>
+                {rows.map((plot) => {
+                  const state = stateOf(plot);
+                  return (
+                    <tr key={plot.id}>
+                      <td><b>{plot.id}</b></td>
+                      <td>{plot.place}</td>
+                      <td>{plot.sector}</td>
+                      <td>{plot.area_ha.toFixed(1)} ha</td>
+                      <td>{plot.max_risk.toFixed(2)}</td>
+                      <td><span className={`status ${state.badge}`}>{state.status}</span></td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <button className="secondary" onClick={() => onShowPlot?.(plot, activePeriodId)}>Show on map</button>{' '}
+                        {state.action && (
+                          <button className="secondary" onClick={() => handleAction(plot)}>{state.action}</button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <p className="subtitle" style={{ margin: '12px 0 0', fontSize: 11 }}>
+          Sector boundaries © OpenStreetMap contributors (ODbL 1.0).
+        </p>
       </div>
     </section>
   );
