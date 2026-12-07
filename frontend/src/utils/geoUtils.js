@@ -1,6 +1,7 @@
 import {
   BUCHAREST_CENTER,
   BUCHAREST_COVERAGE_RADIUS_M,
+  DEMO_DEFAULT_PERIOD,
   S2_PERIODS,
   ambrosiaSpots,
   no2Hubs,
@@ -28,7 +29,7 @@ export function isInsideBucharest(latlng) {
 }
 
 export function getPeriod(periodIndex) {
-  return S2_PERIODS[periodIndex] || S2_PERIODS[2];
+  return S2_PERIODS[periodIndex] || S2_PERIODS[DEMO_DEFAULT_PERIOD];
 }
 
 export function getActiveAmbrosiaSpots(dataMode, periodIndex, realData) {

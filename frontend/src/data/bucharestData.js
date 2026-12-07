@@ -89,14 +89,15 @@ export const RISK_META = {
   4: { label: 'Very high', guidance: 'Very high ambrosia risk — avoid prolonged outdoor exposure near vacant lots.' },
 };
 
+// Perioadele modului Demo, pe același sezon ca datele reale (iulie–septembrie).
 export const S2_PERIODS = [
-  { key: '2026-06-15', label: 'Mid Jun',   desc: 'Early vegetative growth', radiusScale: 0.62, sevDelta: -2, activeIndices: [0, 1, 4, 7], no2Delta: 0 },
-  { key: '2026-07-15', label: 'Mid Jul',   desc: 'Pre-bloom buildup',       radiusScale: 0.80, sevDelta: -1, activeIndices: [0, 1, 2, 4, 5, 7], no2Delta: 0 },
-  { key: '2026-08-05', label: 'Early Aug', desc: 'Bloom onset',             radiusScale: 1.00, sevDelta: 0,  activeIndices: [0, 1, 2, 3, 4, 5, 6, 7], no2Delta: 0 },
-  { key: '2026-08-25', label: 'Late Aug',  desc: 'Peak pollination',        radiusScale: 1.25, sevDelta: 1,  activeIndices: [0, 1, 2, 3, 4, 5, 6, 7], no2Delta: -1 },
-  { key: '2026-09-15', label: 'Mid Sep',   desc: 'Sustained late peak',     radiusScale: 1.08, sevDelta: 0,  activeIndices: [0, 1, 2, 3, 4, 5, 6, 7], no2Delta: 1 },
-  { key: '2026-10-15', label: 'Mid Oct',   desc: 'Season decline',          radiusScale: 0.72, sevDelta: -2, activeIndices: [0, 1, 4, 6, 7], no2Delta: 1 },
+  { key: '2026-07-15', label: 'Mid Jul',   tick: 'Jul',  desc: 'Pre-bloom buildup',   radiusScale: 0.80, sevDelta: -1, activeIndices: [0, 1, 2, 4, 5, 7], no2Delta: 0 },
+  { key: '2026-08-05', label: 'Early Aug', tick: 'Aug',  desc: 'Bloom onset',         radiusScale: 1.00, sevDelta: 0,  activeIndices: [0, 1, 2, 3, 4, 5, 6, 7], no2Delta: 0 },
+  { key: '2026-08-25', label: 'Late Aug',  tick: 'Peak', desc: 'Peak pollination',    radiusScale: 1.25, sevDelta: 1,  activeIndices: [0, 1, 2, 3, 4, 5, 6, 7], no2Delta: -1 },
+  { key: '2026-09-15', label: 'Mid Sep',   tick: 'Sep',  desc: 'Sustained late peak', radiusScale: 1.08, sevDelta: 0,  activeIndices: [0, 1, 2, 3, 4, 5, 6, 7], no2Delta: 1 },
 ];
+export const DEMO_DEFAULT_PERIOD = 1; // Early Aug
+export const DEMO_PEAK_PERIOD = 2; // Late Aug
 
 export const SATELLITES = [
   { id: 's2',  opacity: 0.52, blur: 0.45, strokeOpacity: 0.70 },
