@@ -812,7 +812,9 @@ def run_loader(
             if truncate:
                 truncate_tables(conn)
 
-            # Upsert model_runs once: set params/k, preserve existing metrics if any.
+            # Upsert model_runs once: merge params/k into the row, preserve existing metrics.
+            # Params are merged (||), not replaced, so keys written by the trainer
+            # (params.model, risk_formula) survive a later load of the same version.
             params_json = json.dumps(params)
             metrics_json = json.dumps({})
             with conn.cursor() as cur:
@@ -837,7 +839,7 @@ def run_loader(
                     INSERT INTO model_runs (version, params, k, metrics)
                     VALUES (%s, %s::jsonb, %s, %s::jsonb)
                     ON CONFLICT (version) DO UPDATE
-                    SET params = EXCLUDED.params,
+                    SET params = model_runs.params || EXCLUDED.params,
                         k = EXCLUDED.k
                         -- metrics intentionally not updated: preserve provenance
                     """,
