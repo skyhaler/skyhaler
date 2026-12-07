@@ -140,6 +140,54 @@ clustered or rare classes. Coverage is incomplete and differs by sensor and year
 source balances are diagnostic targets rather than proof of representativeness. Manual review
 and second labelling are still required; the tooling does not create or validate semantic labels.
 
+### D003 — Main ambrosia_score model: rf-v2 (Random Forest) (Issue #15)
+
+- Date: 2026-12-07
+- Decision: `rf-v2` is the main `ambrosia_score` model on the map; `rules-v1` stays as a fallback
+
+#### Rationale
+
+On the independent `ragweed_pts` (222 presence cells) `rf-v2` beats `rules-v1`: AUC 0.657 vs 0.504
+and Boyce 0.269 vs −0.756. The result holds after excluding points within 250 m of any training
+polygon (181 cells: AUC 0.656, Boyce 0.206; `rules-v1` 0.511 / −0.757). On the iNaturalist and
+GBIF points (73 cells) all models are indistinguishable (AUC about 0.57).
+
+#### Trade-offs
+
+Skill is modest (AUC about 0.66). Validation points are from 2025–26 while the map is for 2023, and
+the presence points are spatially clustered. Crops are scored as ragweed. The thresholds change
+(`[0.2102, 0.6958]`) and the shared database needs one reload after the threshold update.
+
+### 9.3 ambrosia_score (Random Forest, rf-v2)
+
+Seasonal Sentinel-2 + Sentinel-1 signature per 10 m pixel, Random Forest, output probability
+`ambrosia_score` ∈ [0, 1] that the pixel is ruderal land (ragweed habitat). Code:
+`processing/skyhaler_processing/ambrosia_rf.py` and `processing/scripts/train_ambrosia_rf.py`.
+
+- **Features (69).** Per Sentinel-2 dekad (9, 2023-07-01 to 09-30): NDVI, NDMI, MNDWI, BSI, B4,
+  B8, B11. Per Sentinel-1 monthly composite (3): VV, VH. Gaps stay NaN (NaN-tolerant forest).
+- **Target.** `ruderal` polygons are positive; every other D002 class is negative.
+- **Training data.** 245 polygons from `training_polygons` (D002): ruderal 79, forest 39,
+  bare_soil 35, lawn 27, crops 26, water 21, buildings 18. The D002 targets are not met (ruderal
+  79 of 100). The polygons come from VHR images of 2019–2023.
+- **Model.** `RandomForestClassifier`, 300 trees, `min_samples_leaf` 5, `max_features` sqrt,
+  `class_weight` balanced_subsample, at most 500 pixels per polygon, seed 14.
+- **Split.** The D002 spatial blocks of `training_polygons.split` (1000 m, 30% test); never a
+  pixel-level split.
+- **Output.** `score = seasonal probability × season weight` of the window (as `rules-v1`),
+  written as `score.tif` per dekad (float32, nodata −9999). Parameters and metrics are saved in
+  `model_runs` (`params.model`, `metrics.training`, `metrics.validation`).
+- **Held-out polygons** (83, threshold 0.5): AUC 0.943, accuracy 0.868, precision 0.743, recall
+  0.929, F1 0.825; confusion matrix tn 46, fp 9, fn 2, tp 26.
+- **Independent validation** (`ragweed_pts`, window 2023-08-11 to 08-20): `rf-v2` AUC 0.657,
+  Boyce 0.269; with points at least 250 m from any training polygon 0.656 / 0.206. `rules-v1`
+  scores 0.504 / −0.756 (0.511 / −0.757). iNaturalist + GBIF: AUC about 0.57 for all models.
+- **Limitations.** Validation points are from 2025–26, the map is for 2023; modest skill; 98.8% of
+  the crop test pixels score above 0.5; many training polygons are from other years than 2023.
+- **Thresholds for `rf-v2`** (`scripts/suggest_thresholds.py --model-version rf-v2`, p50 and p90,
+  about 50/40/10%): `[0.2102, 0.6958]`. They replace the `rules-v1` thresholds of 9.5 when
+  `rf-v2` is loaded as the main model.
+
 ### 9.5 Risk score, NO₂ amplification and levels
 
 The final risk combines the ragweed source score with the NO₂ exposure:
