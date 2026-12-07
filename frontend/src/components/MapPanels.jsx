@@ -23,7 +23,7 @@ export default function MapPanels({
     // Pentru „Near …” căutarea arată coordonatele: textul cu numele cartierului ar muta
     // punctul în centrul cartierului la următoarea căutare.
     setSearchValue(
-      selectedPoint.name !== 'Selected point' && !selectedPoint.approx
+      selectedPoint.name !== 'Selected point' && !selectedPoint.approx && !selectedPoint.name.startsWith('Plot ')
         ? `${selectedPoint.name}, Bucharest`
         : `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}`
     );
@@ -124,9 +124,15 @@ export default function MapPanels({
     ? LIVE_TAGS[liveStatus] ?? `${periodLabel} · live data`
     : `${period.label} · demo data`;
 
+  // În Live, sectorul vine de la API (limitele OSM ale sectoarelor), deci e corect pentru
+  // orice punct, nu doar lângă cartierele cunoscute.
+  const liveSector = isReal && livePoint.status === 'ok' ? livePoint.data.sector : null;
+
   const subtitle = !inBucharest
     ? `Outside Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}`
-    : selectedPoint.name !== 'Selected point'
+    : liveSector
+      ? `${liveSector} · ${modeTag}`
+      : selectedPoint.name !== 'Selected point'
       ? `${selectedPoint.approx ? `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}` : selectedPoint.sector} · ${modeTag}`
       : `Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)} · ${modeTag}`;
 
