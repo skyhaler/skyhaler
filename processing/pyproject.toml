@@ -29,6 +29,10 @@ loader = [
     "fiona>=1.9",
     "shapely>=2.0",
 ]
+rf = [
+    "scikit-learn>=1.4",
+    "joblib>=1.3",
+]
 
 [tool.setuptools.packages.find]
 include = ["skyhaler_processing*"]
