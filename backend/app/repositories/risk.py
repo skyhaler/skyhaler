@@ -15,24 +15,92 @@ from sqlalchemy import JSON, Text, and_, cast, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.models import No2Cell, Period, RiskCell
+from app.models import No2Cell, Period, RiskCell, Sector
 
 BBox = tuple[float, float, float, float]
 
-# Cheap fingerprint of the cell tables, used to invalidate the response cache when the
-# loader runs. The loader either deletes and re-inserts a period's cells (new ids from
-# the sequence, so max(id) changes) or truncates the tables (a new relfilenode, even
-# with RESTART IDENTITY). Both are transactional, unlike pg_stat counters. max(id) is
-# an index lookup on the primary key.
+# Cheap fingerprint of the cell tables (and of ``sectors``, which ``/risk/plots`` uses),
+# used to invalidate the response cache when the loader runs. The loader either deletes
+# and re-inserts a period's cells (new ids from the sequence, so max(id) changes) or
+# truncates the tables (a new relfilenode, even with RESTART IDENTITY). Both are
+# transactional, unlike pg_stat counters. max(id) is an index lookup on the primary key.
 DATA_VERSION_SQL = text(
     """
     SELECT
         (SELECT coalesce(max(id), 0) FROM risk_cells),
         (SELECT coalesce(max(id), 0) FROM no2_cells),
         (SELECT coalesce(max(id), 0) FROM periods),
+        (SELECT coalesce(max(id), 0) FROM sectors),
         pg_relation_filenode('risk_cells'),
         pg_relation_filenode('no2_cells'),
-        pg_relation_filenode('periods')
+        pg_relation_filenode('periods'),
+        pg_relation_filenode('sectors')
+    """
+)
+
+# High-risk "plots" (issue #26): high cells that touch (shared edge or corner) form one
+# plot, but only within the same PLOT_TILE_M x PLOT_TILE_M square of a metric grid
+# (UTM 35N, EPSG:32635; a cell belongs to the square containing its centre). Without the
+# tiles, wide high-risk areas merge into "plots" of hundreds of hectares, which a mowing
+# crew cannot act on; with 500 m tiles a plot is at most ~25 ha.
+# The grid cells share exact vertices, so a tiny eps (~1 cm in degrees) is enough and
+# only guards against floating-point noise. Each plot is assigned to the sector that
+# contains a point on its surface; ``priority`` = sum of risk_value over its cells, i.e.
+# a risk-weighted area (a large, very risky plot ranks first).
+PLOT_CLUSTER_EPS_DEG = 1e-7
+PLOT_TILE_M = 500
+PLOT_TILE_SRID = 32635
+
+PLOTS_SQL = text(
+    """
+    WITH high AS (
+        SELECT geom, risk_value,
+               floor(ST_X(ST_Transform(ST_Centroid(geom), :tile_srid)) / :tile_m) AS tile_x,
+               floor(ST_Y(ST_Transform(ST_Centroid(geom), :tile_srid)) / :tile_m) AS tile_y
+        FROM risk_cells
+        WHERE period_id = :period_id
+          AND risk_level = 'high'
+          AND (CAST(:model_version AS text) IS NULL OR model_version = :model_version)
+    ),
+    clustered AS (
+        SELECT geom, risk_value, tile_x, tile_y,
+               ST_ClusterDBSCAN(geom, eps := :eps, minpoints := 1)
+                   OVER (PARTITION BY tile_x, tile_y) AS cluster_id
+        FROM high
+    ),
+    plots AS (
+        SELECT ST_Union(geom) AS geom,
+               count(*) AS cells,
+               max(risk_value) AS max_risk,
+               avg(risk_value) AS mean_risk,
+               sum(risk_value) AS priority
+        FROM clustered
+        GROUP BY tile_x, tile_y, cluster_id
+    ),
+    located AS (
+        SELECT p.*,
+               ST_PointOnSurface(p.geom) AS anchor,
+               ST_Area(p.geom::geography) AS area_m2,
+               (SELECT s.name FROM sectors s
+                WHERE ST_Intersects(s.geom, ST_PointOnSurface(p.geom))
+                ORDER BY s.id LIMIT 1) AS sector
+        FROM plots p
+    ),
+    ranked AS (
+        SELECT l.*,
+               row_number() OVER (
+                   PARTITION BY l.sector ORDER BY l.priority DESC, l.max_risk DESC
+               ) AS rank
+        FROM located l
+        WHERE CAST(:sector AS text) IS NULL OR l.sector = :sector
+    )
+    SELECT sector, rank, cells, area_m2, max_risk, mean_risk, priority,
+           ST_X(anchor) AS lon, ST_Y(anchor) AS lat,
+           ST_XMin(geom) AS minx, ST_YMin(geom) AS miny,
+           ST_XMax(geom) AS maxx, ST_YMax(geom) AS maxy
+    FROM ranked
+    WHERE rank <= :per_sector
+    ORDER BY sector NULLS LAST, rank
     """
 )
 
@@ -87,8 +155,84 @@ class RiskRepository:
         self.session = session
 
     def get_periods(self) -> list[Period]:
-        stmt = select(Period).order_by(Period.start_date)
-        return list(self.session.execute(stmt).scalars().all())
+        """Periods ordered by start date, each with ``high_cells`` set.
+
+        ``high_cells`` is the number of high-risk cells in the period (all model versions;
+        the database holds one at a time). The frontend's "Peak" button uses it to find
+        the period with the most high-risk cells without downloading every period.
+        """
+        high = (
+            select(RiskCell.period_id, func.count().label("high_cells"))
+            .where(RiskCell.risk_level == "high")
+            .group_by(RiskCell.period_id)
+            .subquery()
+        )
+        stmt = (
+            select(Period, func.coalesce(high.c.high_cells, 0))
+            .outerjoin(high, high.c.period_id == Period.id)
+            .order_by(Period.start_date, Period.id)
+        )
+        periods: list[Period] = []
+        for period, high_cells in self.session.execute(stmt).all():
+            period.high_cells = int(high_cells)  # read by PeriodResponse (not a column)
+            periods.append(period)
+        return periods
+
+    def get_sector_name(self, lon: float, lat: float) -> Optional[str]:
+        """Name of the sector containing (lon, lat), or None (outside / no sectors loaded)."""
+        point = ST_SetSRID(ST_MakePoint(lon, lat), 4326)
+        stmt = (
+            select(Sector.name)
+            .where(ST_Intersects(Sector.geom, point))
+            .order_by(Sector.id)
+            .limit(1)
+        )
+        return self.session.execute(stmt).scalar()
+
+    def get_plots(
+        self,
+        period_id: int,
+        model_version: Optional[str] = None,
+        sector: Optional[str] = None,
+        per_sector: int = 10,
+    ) -> list[dict[str, Any]]:
+        """High-risk plots of one period, the top ``per_sector`` per sector (see PLOTS_SQL).
+
+        Plots whose anchor point falls outside every sector get ``sector = None``; they
+        are listed last (and are the only ones when no sectors are loaded).
+        """
+        rows = self.session.execute(
+            PLOTS_SQL,
+            {
+                "period_id": period_id,
+                "model_version": model_version,
+                "sector": sector,
+                "per_sector": per_sector,
+                "eps": PLOT_CLUSTER_EPS_DEG,
+                "tile_m": PLOT_TILE_M,
+                "tile_srid": PLOT_TILE_SRID,
+            },
+        ).mappings()
+        return [
+            {
+                "sector": row["sector"],
+                "rank": int(row["rank"]),
+                "cells": int(row["cells"]),
+                "area_ha": round(float(row["area_m2"]) / 10_000, 2),
+                "max_risk": float(row["max_risk"]),
+                "mean_risk": float(row["mean_risk"]),
+                "priority": float(row["priority"]),
+                "lon": float(row["lon"]),
+                "lat": float(row["lat"]),
+                "bbox": [
+                    float(row["minx"]),
+                    float(row["miny"]),
+                    float(row["maxx"]),
+                    float(row["maxy"]),
+                ],
+            }
+            for row in rows
+        ]
 
     @staticmethod
     def _period_conditions(
@@ -253,6 +397,7 @@ class RiskRepository:
             "nearest_high_risk_m": nearest_m,
             "model_version": cell.model_version,
             "period_id": cell.period_id,
+            "sector": self.get_sector_name(lon, lat),
         }
 
     def _nearest_high_risk_m(self, point: Any, lat: float, cell: RiskCell) -> Optional[float]:

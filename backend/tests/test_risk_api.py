@@ -80,10 +80,11 @@ class FakeRepository:
         self.risk_features: list[dict[str, Any]] = []
         self.no2_features: list[dict[str, Any]] = []
         self.point_risk: Optional[dict[str, Any]] = None
+        self.plots: list[dict[str, Any]] = []
         self.risk_truncated = False
         self.no2_truncated = False
         self.data_version: Any = (1,)
-        self.call_counts: dict[str, int] = {"risk": 0, "no2": 0}
+        self.call_counts: dict[str, int] = {"risk": 0, "no2": 0, "plots": 0}
 
     def get_periods(self):
         return self.periods
@@ -105,6 +106,11 @@ class FakeRepository:
     def get_point_risk(self, **kwargs) -> Optional[dict[str, Any]]:
         self.calls["point"] = kwargs
         return self.point_risk
+
+    def get_plots(self, **kwargs) -> list[dict[str, Any]]:
+        self.calls["plots"] = kwargs
+        self.call_counts["plots"] += 1
+        return self.plots
 
 
 @pytest.fixture
@@ -282,7 +288,8 @@ def test_point_endpoint_returns_risk(client: TestClient, fake_repo: FakeReposito
     response = client.get("/api/v1/risk/point", params={**POINT_PARAMS, "period_id": 1})
     assert response.status_code == 200
     data = response.json()
-    assert data == POINT_RISK
+    # ``sector`` is new (issue #26) and defaults to null when the repository omits it.
+    assert data == {**POINT_RISK, "sector": None}
 
 
 def test_point_endpoint_404_when_no_cell(client: TestClient, fake_repo: FakeRepository) -> None:
@@ -580,3 +587,94 @@ def test_cache_is_bypassed_when_the_data_version_is_unknown(
     assert response.headers["x-cache"] == "BYPASS"
     assert fake_repo.call_counts["risk"] == 2
     assert len(response_cache) == 0
+
+
+# --- /risk/periods high_cells, /risk/point sector, /risk/plots (issue #26) -------------
+
+PLOT = {
+    "sector": "Sector 3",
+    "rank": 1,
+    "cells": 12,
+    "area_ha": 12.0,
+    "max_risk": 0.9,
+    "mean_risk": 0.6,
+    "priority": 7.2,
+    "lon": 26.15,
+    "lat": 44.42,
+    "bbox": [26.14, 44.41, 26.16, 44.43],
+}
+
+
+def test_periods_endpoint_reports_high_cells(client: TestClient, fake_repo: FakeRepository) -> None:
+    july = _period(1, date(2025, 7, 1), date(2025, 7, 10))
+    august = _period(2, date(2025, 8, 1), date(2025, 8, 10))
+    august.high_cells = 42
+    fake_repo.periods = [july, august]
+    periods = client.get("/api/v1/risk/periods").json()["periods"]
+    # A row without the attribute (no high cells counted) reads as 0.
+    assert [p["high_cells"] for p in periods] == [0, 42]
+
+
+def test_point_endpoint_returns_sector(client: TestClient, fake_repo: FakeRepository) -> None:
+    fake_repo.point_risk = {**POINT_RISK, "sector": "Sector 1"}
+    data = client.get("/api/v1/risk/point", params={**POINT_PARAMS, "period_id": 1}).json()
+    assert data["sector"] == "Sector 1"
+
+
+def test_point_endpoint_sector_defaults_to_null(
+    client: TestClient, fake_repo: FakeRepository
+) -> None:
+    fake_repo.point_risk = POINT_RISK
+    data = client.get("/api/v1/risk/point", params={**POINT_PARAMS, "period_id": 1}).json()
+    assert data["sector"] is None
+
+
+def test_plots_endpoint_returns_plots(client: TestClient, fake_repo: FakeRepository) -> None:
+    fake_repo.plots = [PLOT, {**PLOT, "sector": None, "rank": 1, "cells": 1}]
+    response = client.get("/api/v1/risk/plots", params={"period_id": 3})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["period_id"] == 3
+    assert data["per_sector"] == 10
+    assert data["plots"][0] == PLOT
+    assert data["plots"][1]["sector"] is None
+    assert fake_repo.calls["plots"] == {
+        "period_id": 3,
+        "model_version": None,
+        "sector": None,
+        "per_sector": 10,
+    }
+
+
+def test_plots_endpoint_passes_filters(client: TestClient, fake_repo: FakeRepository) -> None:
+    params = {"period_id": 2, "sector": "Sector 6", "per_sector": 3, "model_version": "rules-v1"}
+    assert client.get("/api/v1/risk/plots", params=params).status_code == 200
+    assert fake_repo.calls["plots"] == {
+        "period_id": 2,
+        "model_version": "rules-v1",
+        "sector": "Sector 6",
+        "per_sector": 3,
+    }
+
+
+def test_plots_endpoint_requires_period_id(client: TestClient, fake_repo: FakeRepository) -> None:
+    assert client.get("/api/v1/risk/plots").status_code == 422
+    assert fake_repo.call_counts["plots"] == 0
+
+
+@pytest.mark.parametrize("per_sector", [0, 201])
+def test_plots_endpoint_rejects_out_of_range_per_sector(
+    client: TestClient, per_sector: int
+) -> None:
+    response = client.get("/api/v1/risk/plots", params={"period_id": 1, "per_sector": per_sector})
+    assert response.status_code == 422
+
+
+def test_plots_endpoint_is_cached(client: TestClient, fake_repo: FakeRepository) -> None:
+    fake_repo.plots = [PLOT]
+    first = client.get("/api/v1/risk/plots", params={"period_id": 1})
+    second = client.get("/api/v1/risk/plots", params={"period_id": 1})
+    assert first.headers["X-Cache"] == "MISS"
+    assert second.headers["X-Cache"] == "HIT"
+    assert second.json() == first.json()
+    assert fake_repo.call_counts["plots"] == 1

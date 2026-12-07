@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable, Hashable
 from datetime import date
 from typing import Optional
@@ -14,6 +15,7 @@ from app.schemas.risk import (
     No2FeatureCollection,
     PeriodResponse,
     PeriodsResponse,
+    PlotsResponse,
     PointRiskResponse,
     RiskFeatureCollection,
 )
@@ -27,6 +29,10 @@ router = APIRouter(prefix="/risk", tags=["risk"])
 # complete. Vector tiles are the follow-up that removes this trade-off.
 DEFAULT_LIMIT = 50000
 MAX_LIMIT = 50000
+
+# /risk/plots: plots listed per sector.
+DEFAULT_PLOTS_PER_SECTOR = 10
+MAX_PLOTS_PER_SECTOR = 200
 
 
 def get_db():
@@ -239,6 +245,44 @@ def get_no2(
         return feature_collection_body(features, truncated)
 
     key = ("no2", minx, miny, maxx, maxy, period_id, start_date, end_date, limit)
+    return cached_geojson(repo, key, build)
+
+
+@router.get("/plots", response_model=PlotsResponse)
+def get_plots(
+    period_id: int = Query(..., description="The period whose high-risk cells are grouped"),
+    sector: Optional[str] = Query(None, description="Only this sector, e.g. 'Sector 3'"),
+    per_sector: int = Query(
+        DEFAULT_PLOTS_PER_SECTOR,
+        ge=1,
+        le=MAX_PLOTS_PER_SECTOR,
+        description="Top plots returned for each sector",
+    ),
+    model_version: Optional[str] = Query(None, description="Filter by model version"),
+    repo: RiskRepository = Depends(get_repository),
+):
+    """Priority list of the riskiest plots per sector (issue #26).
+
+    A plot is a group of touching high-risk cells of the period inside one 500 m x 500 m
+    square of a metric grid (so a plot is at most ~25 ha). Plots are assigned to the
+    Bucharest sector containing a point on their surface and ranked within the sector by
+    ``priority`` (sum of ``risk_value`` over their cells, i.e. risk-weighted area).
+    ``sector`` is null for plots outside every sector (or when no sectors are loaded).
+
+    Cached like ``/risk`` until the loader changes the cells or the sectors.
+    """
+
+    def build() -> bytes:
+        plots = repo.get_plots(
+            period_id=period_id,
+            model_version=model_version,
+            sector=sector,
+            per_sector=per_sector,
+        )
+        body = PlotsResponse(period_id=period_id, per_sector=per_sector, plots=plots)
+        return json.dumps(body.model_dump(mode="json")).encode()
+
+    key = ("plots", period_id, sector, per_sector, model_version)
     return cached_geojson(repo, key, build)
 
 
