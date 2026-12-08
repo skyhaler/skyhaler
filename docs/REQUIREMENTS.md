@@ -177,7 +177,7 @@ Seasonal Sentinel-2 + Sentinel-1 signature per 10 m pixel, Random Forest, output
 - **Output.** `score = seasonal probability × season weight` of the window (as `rules-v1`),
   written as `score.tif` per dekad (float32, nodata −9999). Parameters and metrics are saved in
   `model_runs` (`params.model`, `metrics.training`, `metrics.validation`).
-- **Held-out polygons** (83, threshold 0.5): AUC 0.943, accuracy 0.868, precision 0.743, recall
+- **Held-out polygons** (83, threshold 0.5): AUC 0.943, accuracy 0.867, precision 0.743, recall
   0.929, F1 0.825; confusion matrix tn 46, fp 9, fn 2, tp 26.
 - **Independent validation** (`ragweed_pts`, window 2023-08-11 to 08-20): `rf-v2` AUC 0.657,
   Boyce 0.269; with points at least 250 m from any training polygon 0.656 / 0.206. `rules-v1`
@@ -187,6 +187,61 @@ Seasonal Sentinel-2 + Sentinel-1 signature per 10 m pixel, Random Forest, output
 - **Thresholds for `rf-v2`** (`scripts/suggest_thresholds.py --model-version rf-v2`, p50 and p90,
   about 50/40/10%): `[0.2102, 0.6958]`. They replace the `rules-v1` thresholds of 9.5 when
   `rf-v2` is loaded as the main model.
+
+### 9.4 Validation of ambrosia_score (rf-v2) (Issue #16)
+
+**Held-out polygons.** The split is by polygon (1000 m spatial blocks, seed 14, 30% test), so no
+polygon and no neighbouring block is in both training and test. The test set has 83 polygons
+(28 `ruderal`). Positive class `ruderal`, threshold 0.5 on the seasonal probability.
+
+| Level | n | Accuracy | Precision | Recall | F1 | AUC | Confusion (tn / fp / fn / tp) |
+|---|---|---|---|---|---|---|---|
+| Polygons | 83 | 0.867 | 0.743 | 0.929 | 0.825 | 0.943 | 46 / 9 / 2 / 26 |
+| Pixels | 5272 | 0.811 | 0.796 | 0.731 | 0.762 | 0.912 | 2681 / 408 / 587 / 1596 |
+
+Polygon level also: Brier 0.110, average precision 0.897. Recall is higher than precision: the
+model prefers to flag a polygon as ruderal rather than miss one, which is the safe direction for
+an allergy-risk map.
+
+Share of test pixels with probability > 0.5, per true class:
+
+| Class | Share > 0.5 |
+|---|---|
+| ruderal (target) | 0.731 |
+| crops | 0.988 (only 5 of 9 test polygons gave pixels) |
+| bare_soil | 0.314 |
+| lawn | 0.226 |
+| forest | 0.039 |
+| buildings | 0.022 |
+| water | 0.000 |
+
+`crops` is almost always scored as `ruderal`: in the 9-dekad window the two look alike. This is the
+main known error of rf-v2 (see limitations in 9.3).
+
+**iNaturalist check.** rf-v2 is also scored against iNaturalist observations only (the GBIF points
+are excluded, they are older than the 2023 map), on 100 m cells, window 2023-08-11 to 2023-08-20,
+23887 background cells. AUC uses presence cells against background.
+
+| Points | Presence cells | rf-v2 AUC / Boyce | rules-v1 AUC / Boyce |
+|---|---|---|---|
+| iNaturalist, all years | 20 | 0.621 / 0.388 | 0.589 / 0.664 |
+| iNaturalist, 2023 or later | 17 | 0.624 / 0.491 | 0.618 / 0.686 |
+
+Mean rf-v2 score is 0.365 at presences against 0.287 on background. With fewer than 30 presence
+cells the figures are unstable, so this check shows no clear difference between rf-v2 and
+rules-v1; it neither confirms nor contradicts the model. The independent `ragweed_pts` check in 9.3
+is the stronger evidence (AUC 0.656 against 0.511 on the points at least 250 m from training polygons).
+
+**Reproducing the panel validation.** `ragweed_pts_far250` is `ragweed_pts.geojson` (field
+ragweed observations, 222 presence cells) with the points closer than 250 m to a training
+polygon removed, which leaves 204 points in 181 cells. The filter removes points that sit
+next to the training data, so the check is not optimistic. The point files are data and are
+not in git; ask the team for `ragweed_pts.geojson` and `validation_points.geojson`.
+
+**Storage.** Everything is in `model_runs.metrics` of the `rf-v2` row: `training.test_polygon` and
+`training.test_pixel` (held-out metrics), `validation` (panel, `ragweed_pts_far250`) and
+`inaturalist_check` (this check, stored with `validate_score.py --metrics-key inaturalist_check`).
+`GET /model/metrics` reads only `validation` and `limitations`.
 
 ### 9.5 Risk score, NO₂ amplification and levels
 

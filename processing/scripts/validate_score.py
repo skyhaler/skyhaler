@@ -35,7 +35,9 @@ from pathlib import Path
 from skyhaler_processing.config import load_config
 from skyhaler_processing.score_validation import (
     MIN_STABLE_PRESENCE,
+    RESERVED_METRICS_KEYS,
     metrics_payload,
+    payload_under_key,
     pick_window,
     read_points,
     store_metrics,
@@ -56,6 +58,13 @@ def parse_exclude(items: list[str]) -> dict[str, set[str]]:
             raise ValueError(f"--exclude așteaptă proprietate=valoare, nu «{item}»")
         exclude.setdefault(key, set()).add(value.lower())
     return exclude
+
+
+def metrics_key(value: str) -> str:
+    """argparse type: refuse the keys of model_runs.metrics that other steps write."""
+    if value in RESERVED_METRICS_KEYS:
+        raise argparse.ArgumentTypeError(f"«{value}» este rezervată (o scrie alt pas)")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -116,6 +125,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Numele sursei punctelor afișat în panou (implicit numele fișierului, fără extensie).",
     )
+    parser.add_argument(
+        "--metrics-key",
+        type=metrics_key,
+        default="validation",
+        help=(
+            "Cheia din model_runs.metrics pentru --store-db. Implicit «validation» (validarea "
+            "din panou, cu limitations); alt nume (ex. inaturalist_check) salvează o verificare "
+            "suplimentară fără să înlocuiască validarea."
+        ),
+    )
     return parser
 
 
@@ -167,13 +186,14 @@ def main(argv: list[str] | None = None) -> int:
             evaluated_at=date.today(),
             point_years=points.years,
         )
+        payload = payload_under_key(payload, args.metrics_key)
         try:
             store_metrics(args.database_url, args.model_version, payload)
         except Exception as error:  # LookupError or a psycopg2 error
             print(f"Eroare la scrierea în baza de date: {error}")
             return 1
         print(f"Scris în model_runs.metrics pentru versiunea {args.model_version}.")
-        for note in payload["limitations"]:
+        for note in payload.get("limitations", []):
             print(f"Notă salvată: {note}")
     return 0
 
