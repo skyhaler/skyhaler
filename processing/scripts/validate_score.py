@@ -35,6 +35,7 @@ from pathlib import Path
 from skyhaler_processing.config import load_config
 from skyhaler_processing.score_validation import (
     MIN_STABLE_PRESENCE,
+    RESERVED_METRICS_KEYS,
     metrics_payload,
     payload_under_key,
     pick_window,
@@ -57,6 +58,13 @@ def parse_exclude(items: list[str]) -> dict[str, set[str]]:
             raise ValueError(f"--exclude așteaptă proprietate=valoare, nu «{item}»")
         exclude.setdefault(key, set()).add(value.lower())
     return exclude
+
+
+def metrics_key(value: str) -> str:
+    """argparse type: refuse the keys of model_runs.metrics that other steps write."""
+    if value in RESERVED_METRICS_KEYS:
+        raise argparse.ArgumentTypeError(f"«{value}» este rezervată (o scrie alt pas)")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -119,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--metrics-key",
+        type=metrics_key,
         default="validation",
         help=(
             "Cheia din model_runs.metrics pentru --store-db. Implicit «validation» (validarea "

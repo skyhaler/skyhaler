@@ -177,7 +177,7 @@ Seasonal Sentinel-2 + Sentinel-1 signature per 10 m pixel, Random Forest, output
 - **Output.** `score = seasonal probability × season weight` of the window (as `rules-v1`),
   written as `score.tif` per dekad (float32, nodata −9999). Parameters and metrics are saved in
   `model_runs` (`params.model`, `metrics.training`, `metrics.validation`).
-- **Held-out polygons** (83, threshold 0.5): AUC 0.943, accuracy 0.868, precision 0.743, recall
+- **Held-out polygons** (83, threshold 0.5): AUC 0.943, accuracy 0.867, precision 0.743, recall
   0.929, F1 0.825; confusion matrix tn 46, fp 9, fn 2, tp 26.
 - **Independent validation** (`ragweed_pts`, window 2023-08-11 to 08-20): `rf-v2` AUC 0.657,
   Boyce 0.269; with points at least 250 m from any training polygon 0.656 / 0.206. `rules-v1`
@@ -231,6 +231,12 @@ Mean rf-v2 score is 0.365 at presences against 0.287 on background. With fewer t
 cells the figures are unstable, so this check shows no clear difference between rf-v2 and
 rules-v1; it neither confirms nor contradicts the model. The independent `ragweed_pts` check in 9.3
 is the stronger evidence (AUC 0.656 against 0.511 on the points at least 250 m from training polygons).
+
+**Reproducing the panel validation.** `ragweed_pts_far250` is `ragweed_pts.geojson` (field
+ragweed observations, 222 presence cells) with the points closer than 250 m to a training
+polygon removed, which leaves 204 points in 181 cells. The filter removes points that sit
+next to the training data, so the check is not optimistic. The point files are data and are
+not in git; ask the team for `ragweed_pts.geojson` and `validation_points.geojson`.
 
 **Storage.** Everything is in `model_runs.metrics` of the `rf-v2` row: `training.test_polygon` and
 `training.test_pixel` (held-out metrics), `validation` (panel, `ragweed_pts_far250`) and
