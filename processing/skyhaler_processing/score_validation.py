@@ -319,6 +319,18 @@ def metrics_payload(
     return {"validation": validation, "limitations": limitations}
 
 
+def payload_under_key(payload: dict[str, Any], key: str = "validation") -> dict[str, Any]:
+    """``payload`` as is for the main validation; an extra check goes under its own ``key``.
+
+    The main validation replaces ``validation`` and ``limitations`` in ``model_runs.metrics``
+    (what ``GET /model/metrics`` shows). An additional check, e.g. against iNaturalist points,
+    is stored as ``{key: ...}`` only, so it replaces neither of them.
+    """
+    if key == "validation":
+        return payload
+    return {key: payload["validation"]}
+
+
 def store_metrics(database_url: str, model_version: str, payload: dict[str, Any]) -> None:
     """Merge ``payload`` into ``model_runs.metrics`` of ``model_version``.
 

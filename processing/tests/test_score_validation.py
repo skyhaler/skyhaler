@@ -350,3 +350,12 @@ def test_store_metrics_requires_a_loaded_version() -> None:
             "no-such-version",
             metrics_payload(RESULT, "pts", date(2026, 12, 6)),
         )
+
+
+def test_payload_under_key_keeps_the_main_validation_untouched() -> None:
+    from skyhaler_processing.score_validation import payload_under_key
+
+    payload = metrics_payload(RESULT, "inat", date(2026, 12, 8), point_years=(2025,))
+    assert payload_under_key(payload) is payload
+    extra = payload_under_key(payload, "inaturalist_check")
+    assert extra == {"inaturalist_check": payload["validation"]}  # no "limitations" key
