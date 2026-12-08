@@ -232,19 +232,25 @@ cells the figures are unstable, so this check shows no clear difference between 
 rules-v1; it neither confirms nor contradicts the model. The independent `ragweed_pts` check in 9.3
 is the stronger evidence (AUC 0.656 against 0.511 on the points at least 250 m from training polygons).
 
-**rf-v2 against rules-v1 (Issue #28).** Same cleaned `ragweed_pts` (249 points), same metrics
-(`validate_score.py`), same 2023 map window (2023-08-11 to 2023-08-20). rf-v2 was not trained on
-these points, so no cross-validation is needed and there is no year mismatch between the models.
+**rf-v2 against rules-v1 (Issue #28).** This compares the two `ambrosia_score` maps, not the
+risk map shown in the app (that one is the score amplified by NO₂ with fixed thresholds). Same
+cleaned `ragweed_pts` (249 points), same metrics (`validate_score.py`), same 2023 map window
+(2023-08-11 to 2023-08-20). rf-v2 was not trained on these points, so no cross-validation is
+needed. Most points are from 2025-26 while the map is 2023; this gap is the same for both
+models, so it does not favour either.
 
 | Points | Presence cells | rules-v1 AUC / Boyce | rf-v2 AUC / Boyce |
 |---|---|---|---|
 | high + medium | 222 | 0.504 / -0.756 | 0.657 / 0.269 |
 | high only | 71 | 0.495 / -0.134 | 0.659 / 0.084 |
+| >= 250 m from training polygons | 181 | 0.511 / -0.757 | 0.656 / 0.206 |
 
 The rules separate presences from background no better than chance; rf-v2 reaches AUC about 0.66
-in both rows. Boyce is noisy on 71 cells, so AUC is the figure to read.
+in all rows. Boyce is noisy on 71 cells, so AUC is the figure to read. The About panel and the
+slides use the last row (0.656 / 0.206 against 0.511 / -0.757), which leaves out points next to
+the training polygons; quote this one pair everywhere.
 
-*Agreement map* (`scripts/compare_models.py`): each model's cells are put into low, medium and high
+*Agreement map of ambrosia_score* (`scripts/compare_models.py`): each model's cells are put into low, medium and high
 by its own 50th and 90th percentile (a value equal to a threshold goes to the lower class), so the
 comparison does not depend on how the thresholds were calibrated. Over 2 394 593 valid cells:
 Spearman 0.326, class agreement 0.535, Cohen's kappa 0.177, overlap of the high class (Jaccard)

@@ -20,6 +20,7 @@ from skyhaler_processing.model_comparison import (
 )
 
 NODATA = -9999.0
+REPO_ROOT = Path(__file__).resolve().parents[2]
 COLORS = {
     0: "#ffffff",
     SAME_LOW: "#d1d5db",
@@ -31,14 +32,16 @@ COLORS = {
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description="Harta de concordanță între două modele ambrosia_score (#28)."
+    )
     parser.add_argument("--window", required=True, help="Fereastra, ex. 2023-08-11_2023-08-20.")
     parser.add_argument("--a-dir", type=Path, required=True, help="Directorul modelului A.")
     parser.add_argument("--a-name", default="rules-v1", help="Numele modelului A.")
     parser.add_argument("--b-dir", type=Path, required=True, help="Directorul modelului B.")
     parser.add_argument("--b-name", default="rf-v2", help="Numele modelului B.")
     parser.add_argument(
-        "--out-dir", type=Path, default=None, help="Implicit ../data/comparison/<fereastră>."
+        "--out-dir", type=Path, default=None, help="Implicit <repo>/data/comparison/<fereastră>."
     )
     parser.add_argument(
         "--low-pct", type=float, default=50.0, help="Percentila pragului scăzut/mediu."
@@ -114,6 +117,8 @@ def main() -> None:
         sys.exit("Cele două hărți nu au aceeași grilă.")
 
     valid = a_valid & b_valid
+    if not valid.any():
+        sys.exit("Nicio celulă validă comună celor două hărți.")
     a_classes = risk_classes(a_score, valid, args.low_pct, args.high_pct)
     b_classes = risk_classes(b_score, valid, args.low_pct, args.high_pct)
     codes = agreement_codes(a_classes, b_classes)
@@ -132,7 +137,7 @@ def main() -> None:
     }
     stats.update(window=args.window, a=a, b=b, percentiles=[args.low_pct, args.high_pct])
 
-    out_dir = args.out_dir or Path("../data/comparison") / args.window
+    out_dir = args.out_dir or REPO_ROOT / "data" / "comparison" / args.window
     out_dir.mkdir(parents=True, exist_ok=True)
     with rasterio.open(out_dir / "agreement.tif", "w", **profile) as dst:
         dst.write(codes, 1)

@@ -1,3 +1,7 @@
+import subprocess
+import sys
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -51,3 +55,22 @@ def test_cells_tied_at_the_threshold_stay_in_the_low_class() -> None:
     classes = _classes(score)
     assert (classes[:60] == 0).all()
     assert classes[-1] == 2
+
+
+def test_risk_classes_without_valid_cells_raises() -> None:
+    score = np.zeros((2, 2))
+    with pytest.raises(ValueError):
+        risk_classes(score, np.zeros(score.shape, dtype=bool))
+
+
+def test_compare_models_script_help_runs() -> None:
+    pytest.importorskip("rasterio")
+    script = Path(__file__).resolve().parents[1] / "scripts" / "compare_models.py"
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", str(script), "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

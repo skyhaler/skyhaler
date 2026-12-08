@@ -13,6 +13,8 @@ def risk_classes(
 ) -> np.ndarray:
     """Class 0/1/2 (low/medium/high) from the percentiles of the valid cells; -1 elsewhere."""
     classes = np.full(score.shape, -1, dtype=np.int8)
+    if not valid.any():
+        raise ValueError("no valid cells to classify")
     edges = np.percentile(score[valid], [low_pct, high_pct])
     # right=True: a value equal to a threshold goes to the lower class. Many cells have score 0
     # (water, buildings), so the p50 threshold can be 0 and these must stay in the low class.
