@@ -319,6 +319,10 @@ def metrics_payload(
     return {"validation": validation, "limitations": limitations}
 
 
+# Keys of model_runs.metrics written by other steps; an extra check must not overwrite them.
+RESERVED_METRICS_KEYS = frozenset({"training", "limitations"})
+
+
 def payload_under_key(payload: dict[str, Any], key: str = "validation") -> dict[str, Any]:
     """``payload`` as is for the main validation; an extra check goes under its own ``key``.
 
@@ -326,6 +330,8 @@ def payload_under_key(payload: dict[str, Any], key: str = "validation") -> dict[
     (what ``GET /model/metrics`` shows). An additional check, e.g. against iNaturalist points,
     is stored as ``{key: ...}`` only, so it replaces neither of them.
     """
+    if key in RESERVED_METRICS_KEYS:
+        raise ValueError(f"--metrics-key «{key}» este rezervată (o scrie alt pas)")
     if key == "validation":
         return payload
     return {key: payload["validation"]}

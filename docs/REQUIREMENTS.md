@@ -196,7 +196,7 @@ polygon and no neighbouring block is in both training and test. The test set has
 
 | Level | n | Accuracy | Precision | Recall | F1 | AUC | Confusion (tn / fp / fn / tp) |
 |---|---|---|---|---|---|---|---|
-| Polygons | 83 | 0.868 | 0.743 | 0.929 | 0.825 | 0.944 | 46 / 9 / 2 / 26 |
+| Polygons | 83 | 0.867 | 0.743 | 0.929 | 0.825 | 0.943 | 46 / 9 / 2 / 26 |
 | Pixels | 5272 | 0.811 | 0.796 | 0.731 | 0.762 | 0.912 | 2681 / 408 / 587 / 1596 |
 
 Polygon level also: Brier 0.110, average precision 0.897. Recall is higher than precision: the
@@ -230,7 +230,7 @@ are excluded, they are older than the 2023 map), on 100 m cells, window 2023-08-
 Mean rf-v2 score is 0.365 at presences against 0.287 on background. With fewer than 30 presence
 cells the figures are unstable, so this check shows no clear difference between rf-v2 and
 rules-v1; it neither confirms nor contradicts the model. The independent `ragweed_pts` check in 9.3
-is the stronger evidence (AUC 0.66 against 0.51).
+is the stronger evidence (AUC 0.656 against 0.511 on the points at least 250 m from training polygons).
 
 **Storage.** Everything is in `model_runs.metrics` of the `rf-v2` row: `training.test_polygon` and
 `training.test_pixel` (held-out metrics), `validation` (panel, `ragweed_pts_far250`) and

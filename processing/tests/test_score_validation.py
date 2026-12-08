@@ -359,3 +359,14 @@ def test_payload_under_key_keeps_the_main_validation_untouched() -> None:
     assert payload_under_key(payload) is payload
     extra = payload_under_key(payload, "inaturalist_check")
     assert extra == {"inaturalist_check": payload["validation"]}  # no "limitations" key
+
+
+def test_payload_under_key_refuses_reserved_keys() -> None:
+    import pytest
+
+    from skyhaler_processing.score_validation import payload_under_key
+
+    payload = metrics_payload(RESULT, "inat", date(2026, 12, 8), point_years=(2025,))
+    for key in ("training", "limitations"):
+        with pytest.raises(ValueError):
+            payload_under_key(payload, key)
