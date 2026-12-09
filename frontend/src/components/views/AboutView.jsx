@@ -58,12 +58,24 @@ export default function AboutView() {
       <div className="aboutgrid">
         <div className="surface">
           <b>Multi-sensor Earth Observation</b>
+          <p>
+            Combines optical vegetation indices (Sentinel-2) with radar
+            backscatter (Sentinel-1) on a 100 m risk grid.
+          </p>
         </div>
         <div className="surface">
           <b>Air-quality amplification</b>
+          <p>
+            Tropospheric NO₂ from Sentinel-5P scales the baseline ragweed score
+            where air pollution compounds respiratory risk.
+          </p>
         </div>
         <div className="surface">
           <b>Transparent validation</b>
+          <p>
+            Model parameters, coverage, and accuracy metrics are loaded directly
+            from the Skyhaler API.
+          </p>
         </div>
       </div>
 
