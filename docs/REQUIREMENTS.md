@@ -156,7 +156,7 @@ GBIF points (73 cells) all models are indistinguishable (AUC about 0.57).
 
 Skill is modest (AUC about 0.66). Validation points are from 2025–26 while the map is for 2023, and
 the presence points are spatially clustered. Crops are scored as ragweed. The thresholds change
-(`[0.2102, 0.6958]`) and the shared database needs one reload after the threshold update.
+(`[0.1902, 0.6400]`) and the shared database needs one reload after the threshold update.
 
 ### 9.3 ambrosia_score (Random Forest, rf-v2)
 
@@ -185,8 +185,10 @@ Seasonal Sentinel-2 + Sentinel-1 signature per 10 m pixel, Random Forest, output
 - **Limitations.** Validation points are from 2025–26, the map is for 2023; modest skill; 98.8% of
   the crop test pixels score above 0.5; many training polygons are from other years than 2023.
 - **Thresholds for `rf-v2`** (`scripts/suggest_thresholds.py --model-version rf-v2`, p50 and p90,
-  about 50/40/10%): `[0.2102, 0.6958]`. They replace the `rules-v1` thresholds of 9.5 when
-  `rf-v2` is loaded as the main model.
+  about 50/40/10%): `[0.1902, 0.6400]`, computed with the season-normalised NO₂ of 9.5 (the same
+  `no2.tif` / `no2_normalized.tif` as `rules-v1`). A first run with the original 3-band NO₂ export
+  gave `[0.2102, 0.6958]`. They replace the `rules-v1` thresholds of 9.5 when `rf-v2` is loaded as
+  the main model.
 
 ### 9.4 Validation of ambrosia_score (rf-v2) (Issue #16)
 

@@ -49,7 +49,7 @@ export:
 
 risk:
   k: 0.5 # Multiplier strength in risk = score * (1 + k * no2_norm); risk lies in [0, 1 + k]; rationale: docs/REQUIREMENTS.md section 9.5
-  thresholds: [0.0669, 0.3872] # p50 and p90 of risk_value (cells with score > 0, all 2023 windows, rules-v1, season-normalised NO2): < 0.0669 low, 0.0669-0.3872 medium, >= 0.3872 high
+  thresholds: [0.1902, 0.6400] # p50 and p90 of risk_value for rf-v2 with season-normalised NO2 (scripts/suggest_thresholds.py --model-version rf-v2, 220 536 cells with score > 0, all 2023 windows): < 0.1902 low, 0.1902-0.6400 medium, >= 0.6400 high. Applied at load time; rules-v1 used [0.0669, 0.3872]
   thresholds_calibrated_for: multiplicative_amplifier # Formula the breaks were calibrated on; the loader warns while it differs
   resolution_m: 100 # Cell size used by the DB loader when aggregating rasters; 0 = native
 
