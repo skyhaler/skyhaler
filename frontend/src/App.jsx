@@ -73,18 +73,21 @@ export default function App() {
     document.body.classList.toggle('view-secondary', activeView !== 'map');
   }, [activeView]);
 
-  // Modelul încărcat în bază, afișat în textele „Live data”. Fără backend rămâne null.
+  // Modelul încărcat în bază, afișat în textele „Live data”. Se recitește la fiecare trecere
+  // pe Live, ca să urmeze backend-ul repornit pe altă bază. Fără backend rămâne null.
   useEffect(() => {
     let alive = true;
     getModelMetrics()
       .then((m) => {
         if (alive) setModelVersion(m?.model_version ?? null);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (alive) setModelVersion(null);
+      });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [liveRequest]);
 
   const isLive = dataMode === 'real';
 
