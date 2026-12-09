@@ -129,12 +129,12 @@ export default function MapPanels({
   const liveSector = isReal && livePoint.status === 'ok' ? livePoint.data.sector : null;
 
   const subtitle = !inBucharest
-    ? `Outside Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}`
+    ? `Outside Bucharest`
     : liveSector
-      ? `${liveSector} · ${modeTag}`
+      ? `${liveSector}`
       : selectedPoint.name !== 'Selected point'
-      ? `${selectedPoint.approx ? `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}` : selectedPoint.sector} · ${modeTag}`
-      : `Bucharest · ${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)} · ${modeTag}`;
+      ? `${selectedPoint.approx ? `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}` : selectedPoint.sector}`
+      : `Bucharest`;
 
   let guidance = riskInfo.guidance;
   if (!inBucharest) {
@@ -181,7 +181,6 @@ export default function MapPanels({
           </svg>
           <span>{locating ? 'Locating…' : 'Use my current location'}</span>
         </button>
-        <p className="hint">Click any point on the map or use your current location to inspect risk.</p>
 
         <div className="label">Layers</div>
         <label className="checkline">
@@ -204,11 +203,6 @@ export default function MapPanels({
             {isReal ? 'Peak' : 'Peak zones'}
           </button>
         </div>
-        <p className="hint" style={{ margin: '8px 0 14px' }}>
-          {isReal
-            ? 'Latest shows the last dekad loaded; Peak jumps to the dekad with the most high-risk cells. Press ▶ on the period slider to play the season.'
-            : 'Peak zones show where risk is usually highest in August–September.'}
-        </p>
 
         <div className="label">Pollen risk</div>
         <div className="legend" aria-hidden="true" />
@@ -256,7 +250,7 @@ export default function MapPanels({
               {nearestHR.status === 'none-in-period' && `No high-risk areas in ${periodLabel}`}
               {nearestHR.status === 'ok' && nearestHR.name == null && (nearestHR.inside
                 ? 'This 100 m cell is high risk'
-                : 'to the nearest high-risk 100 m cell')}
+                : null)}
               {nearestHR.status === 'ok' && nearestHR.name != null && (nearestHR.inside
                 ? <><b>{nearestHR.name}</b> · {formatDistanceMeters(nearestHR.centerDistM)} to center</>
                 : <>to <b>{nearestHR.name}</b> ({nearestHR.effSev === 4 ? 'Very high' : 'High'})</>)}
@@ -273,9 +267,7 @@ export default function MapPanels({
         </div>
 
         <div className="fine">
-          {isReal
-            ? `Live data: ${modelVersion ? `${modelVersion} ` : ''}risk map from Sentinel-2, Sentinel-1 and Sentinel-5P (2023 season). Not medical advice.`
-            : '*Demo data: illustrative hotspots, not satellite measurements or medical advice.'}
+          {isReal ? null : '*Demo data: illustrative hotspots, not satellite measurements or medical advice.'}
         </div>
       </aside>
 
@@ -351,7 +343,6 @@ export default function MapPanels({
           <span>{isReal ? 'Live data' : 'Demo data'}</span>
           <span className="mode-swap" aria-hidden="true">⇄</span>
         </button>
-        <span className="chip">Sentinel-2 · Sentinel-5P</span>
       </div>
 
       <div className="hintpill">Click map to set your location · drag to explore</div>

@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     # Cache for /risk and /risk/no2 responses. 0 seconds (or 0 MB) disables it.
     RESPONSE_CACHE_TTL_SECONDS: int = 600
     RESPONSE_CACHE_MAX_MB: int = 256
+    DATABASE_URL: str = "postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler"
 
     model_config = SettingsConfigDict(
         env_file=".env",

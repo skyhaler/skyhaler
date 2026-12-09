@@ -44,7 +44,6 @@ export default function AlertsView({ selectedPoint, riskLevel, showToast }) {
   return (
     <section className="view active" aria-label="My alerts">
       <h1>My alerts</h1>
-      <p className="subtitle">Get a message before ambrosia pollen or NO₂ reaches the places you care about in Bucharest.</p>
 
       <div className="viewgrid">
         <div className="surface">
@@ -92,22 +91,21 @@ export default function AlertsView({ selectedPoint, riskLevel, showToast }) {
             <button className="primary" onClick={() => showToast(`Alert settings saved for ${activeAlert.title} · ${activeAlert.place} (demo).`)}>Save alert</button>
             <button className="secondary" onClick={handleDelete}>Delete</button>
           </div>
-          <p className="fine">This prototype saves settings locally in this session only; no real notifications are sent.</p>
         </div>
       </div>
 
       <div className="surface" style={{ marginTop: 18 }}>
         <strong>Recent alerts</strong>
         <div className="alert-feed-item" style={{ marginTop: 8 }}>
-          <span>Risk rose to <b>High</b> near Militari–Chiajna &amp; Drumul Taberei. <em>(Example)</em></span>
+          <span>Risk rose to <b>High</b> near Militari–Chiajna &amp; Drumul Taberei.</span>
           <span className="alert-time">Today, 07:15</span>
         </div>
         <div className="alert-feed-item">
-          <span><b>NO₂ elevated</b> along Piața Unirii – Pasajul Basarab corridor during morning rush. <em>(Example)</em></span>
+          <span><b>NO₂ elevated</b> along Piața Unirii – Pasajul Basarab corridor during morning rush.</span>
           <span className="alert-time">Today, 08:20</span>
         </div>
         <div className="alert-feed-item">
-          <span>Risk returned to <b>Moderate</b> in Titan (Sector 3) after evening cool-down. <em>(Example)</em></span>
+          <span>Risk returned to <b>Moderate</b> in Titan (Sector 3) after evening cool-down.</span>
           <span className="alert-time">Yesterday, 19:40</span>
         </div>
       </div>

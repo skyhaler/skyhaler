@@ -53,32 +53,17 @@ export default function AboutView() {
   return (
     <section className="view active" aria-label="About Skyhaler">
       <h1>About Skyhaler</h1>
-      <p className="subtitle">
-        Satellite-based ragweed (Ambrosia) and NO₂ risk mapping for Bucharest.
-      </p>
 
       {/* Cele 3 carduri introductive */}
       <div className="aboutgrid">
         <div className="surface">
           <b>Multi-sensor Earth Observation</b>
-          <p>
-            Combines optical vegetation indices (Sentinel-2) with radar
-            backscatter (Sentinel-1) on a 100 m risk grid.
-          </p>
         </div>
         <div className="surface">
           <b>Air-quality amplification</b>
-          <p>
-            Tropospheric NO₂ from Sentinel-5P scales the baseline ragweed score
-            where air pollution compounds respiratory risk.
-          </p>
         </div>
         <div className="surface">
           <b>Transparent validation</b>
-          <p>
-            Model parameters, coverage, and accuracy metrics are loaded directly
-            from the Skyhaler API.
-          </p>
         </div>
       </div>
 
@@ -106,17 +91,6 @@ export default function AboutView() {
                 {metrics.model_version}
               </span>
             </div>
-
-            {metrics.coverage && (
-              <p className="metrics-meta">
-                Coverage: {metrics.coverage.start_date} – {metrics.coverage.end_date}{' '}
-                ({metrics.coverage.periods} periods ·{' '}
-                {metrics.coverage.risk_cells != null
-                  ? metrics.coverage.risk_cells.toLocaleString()
-                  : '-'}{' '}
-                risk cells)
-              </p>
-            )}
 
             <div className="table-wrap">
               <table className="metrics-table">
@@ -174,13 +148,6 @@ export default function AboutView() {
                         ? metrics.validation.auc.toFixed(2)
                         : '-'}
                     </div>
-                    <div className="metric-sub">
-                      {metrics.validation.n_presence ?? '-'} presence cells ·{' '}
-                      {metrics.validation.n_background != null
-                        ? metrics.validation.n_background.toLocaleString()
-                        : '-'}{' '}
-                      background
-                    </div>
                   </>
                 ) : (
                   <div className="metric-pending">Validation has not run yet</div>
@@ -195,10 +162,6 @@ export default function AboutView() {
                       {metrics.validation.boyce != null
                         ? metrics.validation.boyce.toFixed(2)
                         : '-'}
-                    </div>
-                    <div className="metric-sub">
-                      {metrics.validation.n_presence ?? '-'} presence cells · evaluated{' '}
-                      {metrics.validation.evaluated_at ?? '-'}
                     </div>
                   </>
                 ) : (
