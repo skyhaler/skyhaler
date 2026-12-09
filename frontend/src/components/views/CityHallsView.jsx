@@ -25,7 +25,7 @@ function plotPlace(plot) {
   return near.name ?? `${plot.lat.toFixed(4)}, ${plot.lon.toFixed(4)}`;
 }
 
-export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, modelVersion }) {
+export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
   const [periods, setPeriods] = useState(null); // null = se încarcă
   const [periodId, setPeriodId] = useState(null);
   const [plotsResult, setPlotsResult] = useState(null); // { periodId, plots, error }
@@ -54,7 +54,6 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, model
     return periods.reduce((best, p) => ((p.high_cells ?? 0) > (best.high_cells ?? 0) ? p : best)).id;
   }, [periods]);
   const activePeriodId = periodId ?? peakPeriodId;
-  const activePeriod = periods?.find((p) => p.id === activePeriodId);
 
   // Terenurile perioadei alese (toate, ca să fie corecte și totalurile de sus).
   useEffect(() => {
@@ -106,23 +105,17 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, model
   return (
     <section className="view active" aria-label="For city halls">
       <h1>For city halls</h1>
-      <p className="subtitle">
-        Bucharest municipal dashboard (PMB &amp; Sectors 1–6): the riskiest high-risk plots in each sector,
-        from the satellite risk map ({modelVersion ? `${modelVersion}, ` : ''}2023).
-      </p>
 
       <div className="rowstats">
         <div className="surface stat">
           High-risk plots<strong>{loading ? '…' : inSectors.length.toLocaleString('en-US')}</strong>
-          <small>{activePeriod ? activePeriod.label : 'Selected period'} · up to 25 ha each</small>
         </div>
         <div className="surface stat">
           High-risk area<strong>{loading ? '…' : `${Math.round(totalHa).toLocaleString('en-US')} ha`}</strong>
-          <small>Sum of the plots in Sectors 1–6</small>
         </div>
-        <div className="surface stat">Citizen reports waiting<strong>{kpiWaiting}</strong><small>Illustrative demo count</small></div>
+        <div className="surface stat">Citizen reports waiting<strong>{kpiWaiting}</strong></div>
         <div className="surface stat">
-          Confirmed / mowed<strong>{confirmed} / {mowed}</strong><small>This browser session only</small>
+          Confirmed / mowed<strong>{confirmed} / {mowed}</strong>
         </div>
       </div>
 
@@ -148,12 +141,8 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, model
             </select>
           </label>
         </div>
-        <p className="subtitle" style={{ margin: '3px 0 0' }}>
-          A plot is a group of touching 100 m high-risk cells within a 500 m square, ranked in its sector by
-          risk-weighted area. Status changes are kept in this browser session only.
-        </p>
 
-        <div className="sector-pills" role="group" aria-label="Filter by Bucharest sector">
+        <div className="sector-pills" role="group" aria-label="Filter by sector">
           {SECTORS.map((sec) => (
             <button key={sec} className={`sector-pill ${sectorFilter === sec ? 'active' : ''}`} onClick={() => setSectorFilter(sec)}>
               {sec === 'all' ? 'All sectors' : sec}
@@ -197,10 +186,6 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, model
             </table>
           </div>
         )}
-
-        <p className="subtitle" style={{ margin: '12px 0 0', fontSize: 11 }}>
-          Sector boundaries © OpenStreetMap contributors (ODbL 1.0).
-        </p>
       </div>
     </section>
   );

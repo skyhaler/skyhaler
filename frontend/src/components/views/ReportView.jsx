@@ -7,7 +7,6 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
   const mapRef = useRef(null);
   const markerRef = useRef(null);
 
-  const [coords, setCoords] = useState({ lat: selectedPoint.lat, lng: selectedPoint.lng });
   const [address, setAddress] = useState(`${selectedPoint.lat.toFixed(5)},${selectedPoint.lng.toFixed(5)}`);
   const [plotType, setPlotType] = useState('Abandoned plot');
   const [notes, setNotes] = useState('');
@@ -33,7 +32,6 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
 
     const syncFromMarker = () => {
       const p = marker.getLngLat();
-      setCoords({ lat: p.lat, lng: p.lng });
       setAddress(`${p.lat.toFixed(5)},${p.lng.toFixed(5)}`);
     };
 
@@ -58,7 +56,6 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
       const lngLat = [+m[2], +m[1]];
       markerRef.current.setLngLat(lngLat);
       mapRef.current.flyTo({ center: lngLat, zoom: 14 });
-      setCoords({ lat: +m[1], lng: +m[2] });
     }
   };
 
@@ -71,7 +68,6 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
   return (
     <section className="view active" aria-label="Report a plot">
       <h1>Report a plot</h1>
-      <p className="subtitle">Spotted tall, untended weeds in Bucharest? Drop a pin so the sector hall can check and mow before it seeds.</p>
 
       <div className="viewgrid">
         <div className="surface">
@@ -85,9 +81,6 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
             onBlur={handleAddressBlur}
           />
           <div className="reportmap" ref={mapContainerRef} />
-          <div className="fine" style={{ marginTop: 8 }}>
-            Pin: {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)} · drag pin or click map to adjust
-          </div>
 
           <label htmlFor="plotType">What kind of place?</label>
           <select id="plotType" className="field" value={plotType} onChange={(e) => setPlotType(e.target.value)}>
@@ -111,15 +104,14 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
           />
 
           <button className="primary" style={{ marginTop: 14 }} onClick={handleSubmit}>Submit report</button>
-          <p className="fine">Demo only: submission is captured locally and is not transmitted to Bucharest City Hall or Sector Halls.</p>
         </div>
 
         <div className="surface steps">
           <strong>What happens next</strong>
-          <p><b>1. We match it to satellite data.</b><br />Your pin is compared against unmanaged vegetation signatures detected by Sentinel-2.</p>
-          <p><b>2. A field check confirms the species.</b><br />Local inspectors verify whether the plot contains <em>Ambrosia artemisiifolia</em> before escalating.</p>
-          <p><b>3. The sector hall is notified.</b><br />Confirmed plots are routed to the corresponding Bucharest Sector (1–6) dashboard.</p>
-          <p><b>4. You see the status.</b><br />Track progress from Reported → Checked → Mowed before peak pollination.</p>
+          <p><b>1. We match it to satellite data.</b></p>
+          <p><b>2. A field check confirms the species.</b></p>
+          <p><b>3. The sector hall is notified.</b></p>
+          <p><b>4. You see the status.</b></p>
         </div>
       </div>
     </section>

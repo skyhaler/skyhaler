@@ -13,7 +13,6 @@ export default function TopBar({ activeView, onChangeView }) {
           <span className="logo" aria-hidden="true"><i /><i /><i /><i /></span>
           Skyhaler
         </div>
-        <div className="city"><span className="city-dot" />Bucharest</div>
       </div>
 
       <nav className="topnav" aria-label="Primary navigation">
