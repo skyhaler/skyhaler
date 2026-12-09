@@ -1,5 +1,47 @@
 # skyhaler
 
+## Run locally
+
+Requirements: [Docker Desktop](https://www.docker.com/products/docker-desktop/).
+
+1. Get the two database dumps from the team's private Drive folder and put them in `data/db/`
+   (see [`data/db/README.md`](data/db/README.md)); never commit them.
+2. From the repo root:
+
+   ```bash
+   docker compose up --build
+   ```
+
+   The first start restores both dumps (a minute or two); the `db` logs print the number of
+   `risk_cells` per `model_version` for each database.
+3. Open <http://localhost:8080> and check that the model shown at the bottom of the page is
+   `rf-v2`.
+
+- Switch to the `rules-v1` model: `SKYHALER_DB=skyhaler docker compose up`
+- Reset everything (deletes the database volume, the dumps are restored again on next start):
+  `docker compose down -v`
+- Already had a `db` volume from before this setup? Run `docker compose down -v` once, otherwise
+  the restore is skipped and the `skyhaler_rf` database does not exist.
+- Ports can be changed in `.env`: `FRONTEND_PORT` (8080), `BACKEND_PORT` (8000),
+  `POSTGRES_PORT` (5432).
+
+### Development without Docker for the app
+
+Keep only the database in Docker (`docker compose up db`) and run the app locally.
+
+Backend (from `backend/`, Python 3.11) needs **both** installs, FastAPI and uvicorn come from
+`pyproject.toml`:
+
+```bash
+pip install -r requirements.txt
+pip install -e ".[dev]"
+export DATABASE_URL=postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_rf
+python -m uvicorn app.main:app --reload --reload-dir app
+```
+
+Frontend (from `frontend/`): `npm ci && npm run dev`; Vite proxies `/api` to
+`http://localhost:8000`.
+
 ## Spatial API (issues #19, #20)
 
 Run the backend with `uvicorn app.main:app --reload` from `backend/`. All endpoints are under

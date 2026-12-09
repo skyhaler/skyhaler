@@ -1,16 +1,12 @@
-# React + Vite
+# Skyhaler frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React + Vite single-page app with a MapLibre GL JS map of pollen risk and NO₂ for Bucharest.
+It reads everything from the backend under `/api/v1`.
 
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+- Development: `npm ci && npm run dev` (Vite on <http://localhost:5173>, `/api` proxied to the
+  backend on `http://localhost:8000`).
+- Production build: `npm run build` writes `dist/`.
+- Docker: the `frontend` service builds `dist/` and serves it with nginx, which proxies `/api/`
+  to the `backend` container (see `Dockerfile` and `nginx.conf`). Run the whole app from the repo
+  root with `docker compose up --build`.
+- Lint: `npm run lint`.
