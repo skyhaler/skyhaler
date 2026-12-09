@@ -8,7 +8,7 @@ import AboutView from './components/views/AboutView';
 import ReportView from './components/views/ReportView';
 import ThemeFab from './components/ThemeFab';
 import Toast from './components/Toast';
-import { getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
+import { getModelMetrics, getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
 import { DEMO_DEFAULT_PERIOD, DEMO_PEAK_PERIOD } from './data/bucharestData';
 import {
   EMPTY_FC,
@@ -47,6 +47,7 @@ export default function App() {
   const [layersResult, setLayersResult] = useState(null); // { key, risk, no2, error }
   const [pointResult, setPointResult] = useState(null); // { key, status: ok | none | error, data }
   const [livePeakId, setLivePeakId] = useState(null); // decada cu cele mai multe celule „high”
+  const [modelVersion, setModelVersion] = useState(null); // modelul din bază (/model/metrics), ex. rules-v1 sau rf-v2
   const peakRequestRef = useRef(null);
   const [kpiWaiting, setKpiWaiting] = useState(13);
   const [toastMsg, setToastMsg] = useState('');
@@ -71,6 +72,19 @@ export default function App() {
   useEffect(() => {
     document.body.classList.toggle('view-secondary', activeView !== 'map');
   }, [activeView]);
+
+  // Modelul încărcat în bază, afișat în textele „Live data”. Fără backend rămâne null.
+  useEffect(() => {
+    let alive = true;
+    getModelMetrics()
+      .then((m) => {
+        if (alive) setModelVersion(m?.model_version ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const isLive = dataMode === 'real';
 
@@ -217,7 +231,7 @@ export default function App() {
     if (next === 'real') setLiveRequest((n) => n + 1);
     showToast(
       next === 'real'
-        ? 'Live data: risk map from the satellite data (rules-v1).'
+        ? `Live data: risk map from the satellite data${modelVersion ? ` (${modelVersion})` : ''}.`
         : 'Switched to demo data (illustrative).'
     );
   };
@@ -376,6 +390,7 @@ export default function App() {
           onSelectLocation={handleSelectLocation}
           mapRef={mapRef}
           showToast={showToast}
+          modelVersion={modelVersion}
         />
       )}
 
@@ -384,7 +399,12 @@ export default function App() {
       )}
 
       {activeView === 'city' && (
-        <CityHallsView kpiWaiting={kpiWaiting} showToast={showToast} onShowPlot={handleShowPlot} />
+        <CityHallsView
+          kpiWaiting={kpiWaiting}
+          showToast={showToast}
+          onShowPlot={handleShowPlot}
+          modelVersion={modelVersion}
+        />
       )}
 
       {activeView === 'about' && <AboutView />}
