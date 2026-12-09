@@ -9,7 +9,7 @@ export default function MapPanels({
   selectedPoint, riskLevel, no2Info, nearestHR, layers, setLayers, dataMode,
   onToggleDataMode, periodIndex, onChangePeriod, season, onChangeSeason,
   livePeriods, livePeriodId, livePeakId, onChangeLivePeriod, liveStatus, livePoint,
-  onSelectLocation, mapRef, showToast,
+  onSelectLocation, mapRef, showToast, modelVersion,
 }) {
   const [searchValue, setSearchValue] = useState(`${selectedPoint.name}, Bucharest`);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -274,7 +274,7 @@ export default function MapPanels({
 
         <div className="fine">
           {isReal
-            ? 'Live data: rules-v1 risk map from Sentinel-2, Sentinel-1 and Sentinel-5P (2023 season). Not medical advice.'
+            ? `Live data: ${modelVersion ? `${modelVersion} ` : ''}risk map from Sentinel-2, Sentinel-1 and Sentinel-5P (2023 season). Not medical advice.`
             : '*Demo data: illustrative hotspots, not satellite measurements or medical advice.'}
         </div>
       </aside>

@@ -25,7 +25,7 @@ function plotPlace(plot) {
   return near.name ?? `${plot.lat.toFixed(4)}, ${plot.lon.toFixed(4)}`;
 }
 
-export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
+export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, modelVersion }) {
   const [periods, setPeriods] = useState(null); // null = se încarcă
   const [periodId, setPeriodId] = useState(null);
   const [plotsResult, setPlotsResult] = useState(null); // { periodId, plots, error }
@@ -108,7 +108,7 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
       <h1>For city halls</h1>
       <p className="subtitle">
         Bucharest municipal dashboard (PMB &amp; Sectors 1–6): the riskiest high-risk plots in each sector,
-        from the satellite risk map (rules-v1, 2023).
+        from the satellite risk map ({modelVersion ? `${modelVersion}, ` : ''}2023).
       </p>
 
       <div className="rowstats">
