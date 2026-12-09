@@ -64,4 +64,9 @@ if [ ! -f "$RF_DUMP" ] && [ ! -f "$RULES_DUMP" ]; then
 	echo "[skyhaler] și apoi rulează: docker compose down -v && docker compose up --build"
 fi
 
+# pg_restore nu copiază statisticile planificatorului; le refacem ca primele interogări să fie rapide.
+echo "[skyhaler] Actualizez statisticile (ANALYZE) ..."
+vacuumdb --all --analyze-only --username "$POSTGRES_USER" --no-password \
+	|| echo "[skyhaler] ATENȚIE: vacuumdb a eșuat (nu e grav)."
+
 echo "[skyhaler] ===== Restaurare terminată ====="
