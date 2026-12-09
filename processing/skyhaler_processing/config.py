@@ -188,6 +188,13 @@ class RiskConfig(_Section):
             "differs from the formula currently used"
         ),
     )
+    thresholds_model: str | None = Field(
+        default=None,
+        description=(
+            "model_version the class breaks were computed for (e.g. rf-v2); load_results.py "
+            "refuses another --model-version and the loader warns"
+        ),
+    )
     resolution_m: float = Field(
         ge=0.0,
         default=100.0,

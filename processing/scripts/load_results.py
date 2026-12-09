@@ -65,6 +65,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override DATABASE_URL (defaults to env / .env).",
     )
+    parser.add_argument(
+        "--allow-other-thresholds",
+        action="store_true",
+        help=(
+            "Load even when --model-version differs from risk.thresholds_model in config.yaml "
+            "(risk_level then uses another model's class breaks)."
+        ),
+    )
     return parser
 
 
@@ -72,6 +80,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     config = load_config()
+
+    thresholds_model = config.risk.thresholds_model
+    if (
+        thresholds_model is not None
+        and args.model_version != thresholds_model
+        and not args.allow_other_thresholds
+    ):
+        parser.error(
+            f"--model-version {args.model_version} does not match risk.thresholds_model "
+            f"'{thresholds_model}' in config.yaml: risk_level would use the class breaks of "
+            "another model. Set risk.thresholds and risk.thresholds_model for this model "
+            "(rules-v1: [0.0669, 0.3872]), or pass --allow-other-thresholds."
+        )
 
     periods: list[PeriodInput]
     if args.manifest is not None:

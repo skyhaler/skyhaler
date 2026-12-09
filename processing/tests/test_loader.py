@@ -19,6 +19,7 @@ from skyhaler_processing.config import load_config
 from skyhaler_processing.loader import (
     RISK_FORMULA,
     CellGridResult,
+    LoaderDataWarning,
     PeriodInput,
     apply_bounds,
     classify_risk,
@@ -28,6 +29,7 @@ from skyhaler_processing.loader import (
     discover_periods_from_manifest,
     get_database_url,
     load_period_to_db,
+    no2_normalisation_mode,
     normalize_array,
     read_and_align_rasters,
     run_loader,
@@ -1053,3 +1055,134 @@ def test_run_loader_rolls_back_on_failure(monkeypatch):
 
     assert captured["rolled_back"] is True
     assert "committed" not in captured
+
+
+def _period(label: str, norm: bool) -> PeriodInput:
+    start, end = label.split("_")
+    return PeriodInput(
+        start_date=date.fromisoformat(start),
+        end_date=date.fromisoformat(end),
+        label=label,
+        score_raster=Path("score.tif"),
+        no2_raster=Path("no2.tif"),
+        no2_norm_raster=Path("no2_normalized.tif") if norm else None,
+    )
+
+
+def test_no2_normalisation_mode():
+    a, b = "2023-07-01_2023-07-10", "2023-07-11_2023-07-20"
+    assert no2_normalisation_mode([_period(a, True), _period(b, True)]) == "season"
+    assert no2_normalisation_mode([_period(a, False), _period(b, False)]) == "per_window"
+    assert no2_normalisation_mode([_period(a, True), _period(b, False)]) == "mixed"
+
+
+def test_run_loader_warns_on_other_model_and_missing_no2_norm(monkeypatch):
+    cfg = load_config()
+    assert cfg.risk.thresholds_model is not None
+    cursor_cm = MagicMock()
+    cur = cursor_cm.__enter__.return_value
+    cur.fetchone.return_value = None
+
+    class FakeConn:
+        def cursor(self):
+            return cursor_cm
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    fake_psycopg2 = types.ModuleType("psycopg2")
+    fake_psycopg2.connect = lambda *args, **kwargs: FakeConn()
+    monkeypatch.setitem(sys.modules, "psycopg2", fake_psycopg2)
+    monkeypatch.setattr(
+        "skyhaler_processing.loader.read_and_align_rasters",
+        lambda period, **kwargs: CellGridResult([], []),
+    )
+    monkeypatch.setattr(
+        "skyhaler_processing.loader.load_period_to_db",
+        lambda **kwargs: (1, 0, 0),
+    )
+
+    with pytest.warns(LoaderDataWarning) as caught:
+        run_loader(
+            [_period("2023-07-01_2023-07-10", False)],
+            config=cfg,
+            model_version="another-model",
+            database_url="postgresql://u:p@h/db",
+        )
+    messages = " | ".join(str(w.message) for w in caught)
+    assert "class breaks" in messages
+    assert "no2_normalized.tif" in messages
+
+    inserts = [
+        call for call in cur.execute.call_args_list if "INSERT INTO model_runs" in str(call.args[0])
+    ]
+    payload = json.loads(inserts[0].args[1][1])
+    assert payload["thresholds_model"] == cfg.risk.thresholds_model
+    assert payload["no2_normalisation"] == "per_window"
+
+
+def test_run_loader_is_quiet_for_the_threshold_model_with_season_no2(monkeypatch):
+    cfg = load_config()
+    cursor_cm = MagicMock()
+    cursor_cm.__enter__.return_value.fetchone.return_value = None
+
+    class FakeConn:
+        def cursor(self):
+            return cursor_cm
+
+        def commit(self):
+            pass
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    fake_psycopg2 = types.ModuleType("psycopg2")
+    fake_psycopg2.connect = lambda *args, **kwargs: FakeConn()
+    monkeypatch.setitem(sys.modules, "psycopg2", fake_psycopg2)
+    monkeypatch.setattr(
+        "skyhaler_processing.loader.read_and_align_rasters",
+        lambda period, **kwargs: CellGridResult([], []),
+    )
+    monkeypatch.setattr(
+        "skyhaler_processing.loader.load_period_to_db",
+        lambda **kwargs: (1, 0, 0),
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run_loader(
+            [_period("2023-07-01_2023-07-10", True)],
+            config=cfg,
+            model_version=cfg.risk.thresholds_model,
+            database_url="postgresql://u:p@h/db",
+        )
+
+
+def _load_results_main():
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "load_results.py"
+    spec = importlib.util.spec_from_file_location("load_results_script", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.main
+
+
+def test_load_results_refuses_a_model_other_than_the_thresholds_model(tmp_path, capsys):
+    main = _load_results_main()
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--data-dir", str(tmp_path), "--model-version", "rules-v1"])
+    assert excinfo.value.code == 2
+    assert "thresholds_model" in capsys.readouterr().err
+
+    # With the override it goes on (and stops at the empty directory, before any database).
+    args = ["--data-dir", str(tmp_path), "--model-version", "rules-v1", "--allow-other-thresholds"]
+    assert main(args) == 1

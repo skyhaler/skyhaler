@@ -762,6 +762,23 @@ def discover_periods_from_dir(data_dir: Path, config: Config) -> list[PeriodInpu
     return discovered
 
 
+class LoaderDataWarning(UserWarning):
+    """Data or configuration that loads, but probably not as intended."""
+
+
+def no2_normalisation_mode(periods: list[PeriodInput]) -> str:
+    """How NO2 is normalised in a load, stored in ``model_runs.params``.
+
+    ``season`` when every period has ``no2_normalized.tif`` (season percentiles, windows
+    comparable), ``per_window`` when none has (the loader normalises each window on its own),
+    ``mixed`` otherwise.
+    """
+    missing = sum(period.no2_norm_raster is None for period in periods)
+    if missing == 0:
+        return "season"
+    return "per_window" if missing == len(periods) else "mixed"
+
+
 def run_loader(
     periods: list[PeriodInput],
     config: Config | None = None,
@@ -796,6 +813,29 @@ def run_loader(
             stacklevel=2,
         )
 
+    thresholds_model = cfg.risk.thresholds_model
+    if thresholds_model is not None and thresholds_model != model_version:
+        warnings.warn(
+            f"risk.thresholds {list(cfg.risk.thresholds)} were computed for model "
+            f"'{thresholds_model}', but this load is '{model_version}': its risk_level would use "
+            "another model's class breaks. Set risk.thresholds and risk.thresholds_model for "
+            f"'{model_version}' first (scripts/suggest_thresholds.py).",
+            LoaderDataWarning,
+            stacklevel=2,
+        )
+
+    no2_normalisation = no2_normalisation_mode(periods)
+    if no2_normalisation != "season":
+        missing = [period.label for period in periods if period.no2_norm_raster is None]
+        warnings.warn(
+            f"No no2_normalized.tif for {len(missing)} of {len(periods)} period(s) "
+            f"({', '.join(missing)}): NO2 is normalised within each window instead of on the "
+            "season scale, so risk_value and risk_level differ from a season-normalised load. "
+            "Put no2_normalized.tif next to each no2.tif.",
+            LoaderDataWarning,
+            stacklevel=2,
+        )
+
     params = {
         "risk_formula": RISK_FORMULA,
         "k": cfg.risk.k,
@@ -803,7 +843,9 @@ def run_loader(
         "crs": cfg.crs.metric,
         "storage_crs": cfg.crs.storage,
         "thresholds": list(cfg.risk.thresholds),
+        "thresholds_model": thresholds_model,
         "normalise_percentiles": list(cfg.sentinel5p.normalise_percentiles),
+        "no2_normalisation": no2_normalisation,
     }
 
     results: list[tuple[int, int, int]] = []
