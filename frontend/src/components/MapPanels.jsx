@@ -9,7 +9,7 @@ export default function MapPanels({
   selectedPoint, riskLevel, no2Info, nearestHR, layers, setLayers, dataMode,
   onToggleDataMode, periodIndex, onChangePeriod, season, onChangeSeason,
   livePeriods, livePeriodId, livePeakId, onChangeLivePeriod, liveStatus, livePoint,
-  onSelectLocation, mapRef, showToast, modelVersion,
+  onSelectLocation, mapRef, showToast,
 }) {
   const [searchValue, setSearchValue] = useState(`${selectedPoint.name}, Bucharest`);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -114,16 +114,7 @@ export default function MapPanels({
   const livePeriod = livePeriods[liveIndex];
   const periodLabel = isReal ? livePeriod?.label ?? '—' : period.label;
 
-  const LIVE_TAGS = {
-    idle: 'live data',
-    loading: 'live data · loading…',
-    error: 'live data · API unreachable',
-    empty: 'live data · no cells for this period',
-  };
-  const modeTag = isReal
-    ? LIVE_TAGS[liveStatus] ?? `${periodLabel} · live data`
-    : `${period.label} · demo data`;
-
+  
   // În Live, sectorul vine de la API (limitele OSM ale sectoarelor), deci e corect pentru
   // orice punct, nu doar lângă cartierele cunoscute.
   const liveSector = isReal && livePoint.status === 'ok' ? livePoint.data.sector : null;
@@ -249,7 +240,7 @@ export default function MapPanels({
               {nearestHR.status === 'no-data' && 'No high-risk areas loaded'}
               {nearestHR.status === 'none-in-period' && `No high-risk areas in ${periodLabel}`}
               {nearestHR.status === 'ok' && nearestHR.name == null && (nearestHR.inside
-                ? 'This 100 m cell is high risk'
+                ? null
                 : null)}
               {nearestHR.status === 'ok' && nearestHR.name != null && (nearestHR.inside
                 ? <><b>{nearestHR.name}</b> · {formatDistanceMeters(nearestHR.centerDistM)} to center</>

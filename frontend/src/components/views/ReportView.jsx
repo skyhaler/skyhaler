@@ -7,7 +7,6 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
   const mapRef = useRef(null);
   const markerRef = useRef(null);
 
-  const [coords, setCoords] = useState({ lat: selectedPoint.lat, lng: selectedPoint.lng });
   const [address, setAddress] = useState(`${selectedPoint.lat.toFixed(5)},${selectedPoint.lng.toFixed(5)}`);
   const [plotType, setPlotType] = useState('Abandoned plot');
   const [notes, setNotes] = useState('');
@@ -33,7 +32,6 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
 
     const syncFromMarker = () => {
       const p = marker.getLngLat();
-      setCoords({ lat: p.lat, lng: p.lng });
       setAddress(`${p.lat.toFixed(5)},${p.lng.toFixed(5)}`);
     };
 
@@ -58,7 +56,6 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
       const lngLat = [+m[2], +m[1]];
       markerRef.current.setLngLat(lngLat);
       mapRef.current.flyTo({ center: lngLat, zoom: 14 });
-      setCoords({ lat: +m[1], lng: +m[2] });
     }
   };
 

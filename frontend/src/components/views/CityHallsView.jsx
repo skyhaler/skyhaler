@@ -25,7 +25,7 @@ function plotPlace(plot) {
   return near.name ?? `${plot.lat.toFixed(4)}, ${plot.lon.toFixed(4)}`;
 }
 
-export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, modelVersion }) {
+export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
   const [periods, setPeriods] = useState(null); // null = se încarcă
   const [periodId, setPeriodId] = useState(null);
   const [plotsResult, setPlotsResult] = useState(null); // { periodId, plots, error }
@@ -54,7 +54,6 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, model
     return periods.reduce((best, p) => ((p.high_cells ?? 0) > (best.high_cells ?? 0) ? p : best)).id;
   }, [periods]);
   const activePeriodId = periodId ?? peakPeriodId;
-  const activePeriod = periods?.find((p) => p.id === activePeriodId);
 
   // Terenurile perioadei alese (toate, ca să fie corecte și totalurile de sus).
   useEffect(() => {

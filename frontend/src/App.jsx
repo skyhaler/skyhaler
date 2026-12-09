@@ -393,7 +393,6 @@ export default function App() {
           onSelectLocation={handleSelectLocation}
           mapRef={mapRef}
           showToast={showToast}
-          modelVersion={modelVersion}
         />
       )}
 
@@ -406,7 +405,6 @@ export default function App() {
           kpiWaiting={kpiWaiting}
           showToast={showToast}
           onShowPlot={handleShowPlot}
-          modelVersion={modelVersion}
         />
       )}
 
