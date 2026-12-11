@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getPeriods, getPlots } from '../../api';
 import { formatPeriodLabel, resolveClosestNeighborhood } from '../../utils/geoUtils';
+import CitizenReportsPanel from './CitizenReportsPanel';
 
 const SECTORS = ['all', 'Sector 1', 'Sector 2', 'Sector 3', 'Sector 4', 'Sector 5', 'Sector 6'];
 // Rânduri afișate: primele N terenuri din fiecare sector (sau din toate, la „All sectors”).
@@ -25,7 +26,8 @@ function plotPlace(plot) {
   return near.name ?? `${plot.lat.toFixed(4)}, ${plot.lon.toFixed(4)}`;
 }
 
-export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
+export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, isAdmin = false }) {
+  const [waitingReports, setWaitingReports] = useState(null); // numărul real, din panou
   const [periods, setPeriods] = useState(null); // null = se încarcă
   const [periodId, setPeriodId] = useState(null);
   const [plotsResult, setPlotsResult] = useState(null); // { periodId, plots, error }
@@ -120,7 +122,9 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
         <div className="surface stat">
           High-risk area<strong>{loading ? '…' : `${Math.round(totalHa).toLocaleString('en-US')} ha`}</strong>
         </div>
-        <div className="surface stat">Citizen reports waiting<strong>{kpiWaiting}</strong></div>
+        <div className="surface stat">
+          Citizen reports waiting<strong>{waitingReports ?? kpiWaiting}</strong>
+        </div>
         <div className="surface stat">
           Confirmed / mowed<strong>{confirmed} / {mowed}</strong>
         </div>
@@ -200,6 +204,10 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
           </div>
         )}
       </div>
+
+      {isAdmin && (
+        <CitizenReportsPanel showToast={showToast} onWaitingChange={setWaitingReports} />
+      )}
     </section>
   );
 }

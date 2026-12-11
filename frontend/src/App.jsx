@@ -10,6 +10,7 @@ import AccountView from './components/views/AccountView';
 import ThemeFab from './components/ThemeFab';
 import Toast from './components/Toast';
 import { getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
+import { clearToken, fetchMe, getToken, logoutRequest, setToken } from './utils/auth';
 import {
   EMPTY_FC,
   formatPeriodLabel,
@@ -23,17 +24,6 @@ const NO_PERIODS = [];
 const NO_LIVE_LAYERS = { risk: EMPTY_FC, no2: EMPTY_FC };
 const POINT_IDLE = { status: 'idle', data: null };
 const SHEET_SLIDE_MS = 300;
-const USER_STORAGE_KEY = 'skyhaler_user';
-
-function loadSavedUser() {
-  try {
-    const raw = localStorage.getItem(USER_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
 export default function App() {
   const mapRef = useRef(null);
   const toastTimerRef = useRef(null);
@@ -45,7 +35,6 @@ export default function App() {
   const sheetTimerRef = useRef(null);
   const sheetRafRef = useRef(null);
   const [isLightMode, setIsLightMode] = useState(false);
-  const [user, setUser] = useState(loadSavedUser);
   const [layers, setLayers] = useState({ s2: true, s5p: false });
   // Perioadele, straturile și riscul în punctul ales, toate din API.
   // Fiecare răspuns e păstrat împreună cu cererea lui (key). „Se încarcă” nu e o stare
@@ -58,6 +47,7 @@ export default function App() {
   const peakRequestRef = useRef(null);
   const [kpiWaiting, setKpiWaiting] = useState(13);
   const [toastMsg, setToastMsg] = useState('');
+  const [user, setUser] = useState(null); // utilizatorul autentificat (GET /me) sau null
 
   const [selectedPoint, setSelectedPoint] = useState({
     lat: 44.4215,
@@ -66,23 +56,13 @@ export default function App() {
     sector: 'Sector 3, Bucharest',
   });
 
-  const handleSignIn = useCallback((nextUser) => {
-    setUser(nextUser);
-    try {
-      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(nextUser));
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
-  const handleSignOut = useCallback(() => {
-    setUser(null);
-    try {
-      localStorage.removeItem(USER_STORAGE_KEY);
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+  // Rolul „admin” din API = cont de primărie. „city_hall” rămâne acceptat pentru contul demo.
+  const isCityHall = user?.role === 'admin' || user?.role === 'city_hall';
+  // TopBar-ul din develop arată „For city halls” doar pentru role === 'city_hall'.
+  const topBarUser = useMemo(
+    () => (user && isCityHall ? { ...user, role: 'city_hall' } : user),
+    [user, isCityHall]
+  );
 
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
@@ -116,6 +96,7 @@ export default function App() {
 
   const handleChangeView = useCallback(
     (nextView) => {
+      if (nextView === 'city' && !isCityHall) return;
       const targetView = nextView === activeView && nextView !== 'map' ? 'map' : nextView;
       if (targetView === activeView) return;
       clearSheetTimers();
@@ -143,10 +124,48 @@ export default function App() {
         }, SHEET_SLIDE_MS);
       }
     },
-    [activeView, clearSheetTimers, openSheet]
+    [activeView, clearSheetTimers, openSheet, isCityHall]
   );
 
   useEffect(() => clearSheetTimers, [clearSheetTimers]);
+
+  // Sesiunea salvată în browser: dacă tokenul mai e valid, utilizatorul rămâne conectat.
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return;
+    fetchMe(token)
+      .then(setUser)
+      .catch(() => clearToken());
+  }, []);
+
+  // Autentificare reală: AccountView trimite (user, token) după login/confirmare.
+  // După autentificare fereastra „Account” se închide și revine harta.
+  const handleSignIn = (nextUser, token) => {
+    if (token) setToken(token);
+    setUser(nextUser);
+    showToast(`Signed in as ${nextUser.email}.`);
+    handleChangeView('map');
+  };
+
+  const handleSignOut = async () => {
+    const token = getToken();
+    if (token) {
+      try {
+        await logoutRequest(token);
+      } catch {
+        // deconectarea locală de mai jos e suficientă
+      }
+    }
+    clearToken();
+    setUser(null);
+    showToast('Signed out.');
+    handleChangeView('map');
+  };
+
+  // „For city halls” e doar pentru conturile de primărie.
+  useEffect(() => {
+    if (activeView === 'city' && !isCityHall) handleChangeView('map');
+  }, [activeView, isCityHall, handleChangeView]);
 
   // 1. Perioadele disponibile în bază.
   useEffect(() => {
@@ -367,7 +386,7 @@ export default function App() {
         showToast={showToast}
       />
 
-      <TopBar activeView={activeView} onChangeView={handleChangeView} user={user} />
+      <TopBar activeView={activeView} onChangeView={handleChangeView} user={topBarUser} />
 
       {activeView === 'map' && (
         <MapPanels
@@ -399,11 +418,12 @@ export default function App() {
             <AlertsView selectedPoint={selectedPoint} riskLevel={riskLevel} showToast={showToast} />
           )}
 
-          {renderedView === 'city' && (
+          {renderedView === 'city' && isCityHall && (
             <CityHallsView
               kpiWaiting={kpiWaiting}
               showToast={showToast}
               onShowPlot={handleShowPlot}
+              isAdmin={isCityHall}
             />
           )}
 
