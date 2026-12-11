@@ -4,8 +4,10 @@ const NAV_ITEMS = [
   { id: 'city', label: 'For city halls', cityHallOnly: true },
 ];
 
-export default function TopBar({ activeView, onChangeView, user, isAdmin }) {
-  const visibleItems = NAV_ITEMS.filter((item) => !item.cityHallOnly || isAdmin);
+export default function TopBar({ activeView, onChangeView, user }) {
+  // App.jsx gives admin accounts the role 'city_hall' here; citizens never see the tab.
+  const isCityHall = user?.role === 'city_hall';
+  const visibleItems = NAV_ITEMS.filter((item) => !item.cityHallOnly || isCityHall);
 
   return (
     <>

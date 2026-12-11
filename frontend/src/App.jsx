@@ -6,7 +6,7 @@ import AlertsView from './components/views/AlertsView';
 import CityHallsView from './components/views/CityHallsView';
 import AboutView from './components/views/AboutView';
 import ReportView from './components/views/ReportView';
-import LoginView from './components/views/LoginView';
+import AccountView from './components/views/AccountView';
 import ThemeFab from './components/ThemeFab';
 import Toast from './components/Toast';
 import { getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
@@ -56,7 +56,13 @@ export default function App() {
     sector: 'Sector 3, Bucharest',
   });
 
-  const isAdmin = user?.role === 'admin';
+  // Rolul „admin” din API = cont de primărie. „city_hall” rămâne acceptat pentru contul demo.
+  const isCityHall = user?.role === 'admin' || user?.role === 'city_hall';
+  // TopBar-ul din develop arată „For city halls” doar pentru role === 'city_hall'.
+  const topBarUser = useMemo(
+    () => (user && isCityHall ? { ...user, role: 'city_hall' } : user),
+    [user, isCityHall]
+  );
 
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
@@ -90,10 +96,7 @@ export default function App() {
 
   const handleChangeView = useCallback(
     (nextView) => {
-      if (nextView === 'city' && !isAdmin) {
-        showToast('For city halls is only available to city hall accounts.');
-        return;
-      }
+      if (nextView === 'city' && !isCityHall) return;
       const targetView = nextView === activeView && nextView !== 'map' ? 'map' : nextView;
       if (targetView === activeView) return;
       clearSheetTimers();
@@ -121,7 +124,7 @@ export default function App() {
         }, SHEET_SLIDE_MS);
       }
     },
-    [activeView, clearSheetTimers, openSheet, isAdmin, showToast]
+    [activeView, clearSheetTimers, openSheet, isCityHall]
   );
 
   useEffect(() => clearSheetTimers, [clearSheetTimers]);
@@ -135,29 +138,34 @@ export default function App() {
       .catch(() => clearToken());
   }, []);
 
-  // „For city halls” e doar pentru admini: dacă utilizatorul pierde accesul, revine pe hartă.
-  useEffect(() => {
-    if (activeView === 'city' && !isAdmin) handleChangeView('map');
-  }, [activeView, isAdmin, handleChangeView]);
-
-  const handleLogin = (nextUser, token) => {
-    setToken(token);
+  // Autentificare reală: AccountView trimite (user, token) după login/confirmare.
+  // După autentificare fereastra „Account” se închide și revine harta.
+  const handleSignIn = (nextUser, token) => {
+    if (token) setToken(token);
     setUser(nextUser);
     showToast(`Signed in as ${nextUser.email}.`);
-    handleChangeView('alerts');
+    handleChangeView('map');
   };
 
-  const handleLogout = async () => {
-    try {
-      await logoutRequest(getToken());
-    } catch {
-      // deconectarea locală de mai jos e suficientă
+  const handleSignOut = async () => {
+    const token = getToken();
+    if (token) {
+      try {
+        await logoutRequest(token);
+      } catch {
+        // deconectarea locală de mai jos e suficientă
+      }
     }
     clearToken();
     setUser(null);
     showToast('Signed out.');
     handleChangeView('map');
   };
+
+  // „For city halls” e doar pentru conturile de primărie.
+  useEffect(() => {
+    if (activeView === 'city' && !isCityHall) handleChangeView('map');
+  }, [activeView, isCityHall, handleChangeView]);
 
   // 1. Perioadele disponibile în bază.
   useEffect(() => {
@@ -376,7 +384,7 @@ export default function App() {
         showToast={showToast}
       />
 
-      <TopBar activeView={activeView} onChangeView={handleChangeView} user={user} isAdmin={isAdmin} />
+      <TopBar activeView={activeView} onChangeView={handleChangeView} user={topBarUser} />
 
       {activeView === 'map' && (
         <MapPanels
@@ -408,12 +416,12 @@ export default function App() {
             <AlertsView selectedPoint={selectedPoint} riskLevel={riskLevel} showToast={showToast} />
           )}
 
-          {renderedView === 'city' && isAdmin && (
+          {renderedView === 'city' && isCityHall && (
             <CityHallsView
               kpiWaiting={kpiWaiting}
               showToast={showToast}
               onShowPlot={handleShowPlot}
-              isAdmin={isAdmin}
+              isAdmin={isCityHall}
             />
           )}
 
@@ -428,15 +436,12 @@ export default function App() {
           )}
 
           {renderedView === 'account' && (
-            <div onClick={(e) => e.stopPropagation()}>
-              <LoginView
-                user={user}
-                onLogin={handleLogin}
-                onLogout={handleLogout}
-                onContinue={() => handleChangeView('alerts')}
-                showToast={showToast}
-              />
-            </div>
+            <AccountView
+              user={user}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+              showToast={showToast}
+            />
           )}
         </div>
       )}
