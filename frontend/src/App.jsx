@@ -9,16 +9,11 @@ import ReportView from './components/views/ReportView';
 import LoginView from './components/views/LoginView';
 import ThemeFab from './components/ThemeFab';
 import Toast from './components/Toast';
-import { getModelMetrics, getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
-import { DEMO_DEFAULT_PERIOD, DEMO_PEAK_PERIOD } from './data/bucharestData';
+import { getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
 import { clearToken, fetchMe, getToken, logoutRequest, setToken } from './utils/auth';
 import {
   EMPTY_FC,
-  computeAmbrosiaRisk,
-  computeNearestHighRisk,
-  computeNo2Level,
   formatPeriodLabel,
-  getPeriod,
   liveNearestHighRisk,
   liveNo2Info,
   liveRiskLevel,
@@ -28,28 +23,27 @@ import {
 const NO_PERIODS = [];
 const NO_LIVE_LAYERS = { risk: EMPTY_FC, no2: EMPTY_FC };
 const POINT_IDLE = { status: 'idle', data: null };
-const POINT_LOADING = { status: 'loading', data: null };
-
+const SHEET_SLIDE_MS = 300;
 export default function App() {
   const mapRef = useRef(null);
   const toastTimerRef = useRef(null);
 
   const [activeView, setActiveView] = useState('map');
+  const [renderedView, setRenderedView] = useState(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const renderedViewRef = useRef(null);
+  const sheetTimerRef = useRef(null);
+  const sheetRafRef = useRef(null);
   const [isLightMode, setIsLightMode] = useState(false);
-  const [dataMode, setDataMode] = useState('illustrative');
-  const [periodIndex, setPeriodIndex] = useState(DEMO_DEFAULT_PERIOD);
-  const [season, setSeason] = useState('today');
   const [layers, setLayers] = useState({ s2: true, s5p: false });
-  // Modul Live: perioadele, straturile și riscul în punctul ales, toate din API.
+  // Perioadele, straturile și riscul în punctul ales, toate din API.
   // Fiecare răspuns e păstrat împreună cu cererea lui (key). „Se încarcă” nu e o stare
   // separată: înseamnă doar că cererea curentă nu are încă răspuns.
-  const [liveRequest, setLiveRequest] = useState(0); // crește la fiecare trecere pe Live
-  const [periodsResult, setPeriodsResult] = useState(null); // { request, periods, error }
+  const [periodsResult, setPeriodsResult] = useState(null); // { periods, error }
   const [chosenPeriodId, setChosenPeriodId] = useState(null);
   const [layersResult, setLayersResult] = useState(null); // { key, risk, no2, error }
   const [pointResult, setPointResult] = useState(null); // { key, status: ok | none | error, data }
   const [livePeakId, setLivePeakId] = useState(null); // decada cu cele mai multe celule „high”
-  const [modelVersion, setModelVersion] = useState(null); // modelul din bază (/model/metrics), ex. rules-v1 sau rf-v2
   const peakRequestRef = useRef(null);
   const [kpiWaiting, setKpiWaiting] = useState(13);
   const [toastMsg, setToastMsg] = useState('');
@@ -78,6 +72,60 @@ export default function App() {
     document.body.classList.toggle('view-secondary', activeView !== 'map');
   }, [activeView]);
 
+  const clearSheetTimers = useCallback(() => {
+    clearTimeout(sheetTimerRef.current);
+    cancelAnimationFrame(sheetRafRef.current);
+  }, []);
+
+  const openSheet = useCallback((view) => {
+    renderedViewRef.current = view;
+    setRenderedView(view);
+    setSheetOpen(false);
+    sheetRafRef.current = requestAnimationFrame(() => {
+      sheetRafRef.current = requestAnimationFrame(() => {
+        setSheetOpen(true);
+      });
+    });
+  }, []);
+
+  const handleChangeView = useCallback(
+    (nextView) => {
+      if (nextView === 'city' && !isAdmin) {
+        showToast('For city halls is only available to city hall accounts.');
+        return;
+      }
+      const targetView = nextView === activeView && nextView !== 'map' ? 'map' : nextView;
+      if (targetView === activeView) return;
+      clearSheetTimers();
+      setActiveView(targetView);
+
+      if (targetView === 'map') {
+        if (renderedViewRef.current) {
+          setSheetOpen(false);
+          sheetTimerRef.current = setTimeout(() => {
+            renderedViewRef.current = null;
+            setRenderedView(null);
+          }, SHEET_SLIDE_MS);
+        }
+        return;
+      }
+
+      if (!renderedViewRef.current) {
+        openSheet(targetView);
+      } else if (renderedViewRef.current === targetView) {
+        setSheetOpen(true);
+      } else {
+        setSheetOpen(false);
+        sheetTimerRef.current = setTimeout(() => {
+          openSheet(targetView);
+        }, SHEET_SLIDE_MS);
+      }
+    },
+    [activeView, clearSheetTimers, openSheet, isAdmin, showToast]
+  );
+
+  useEffect(() => clearSheetTimers, [clearSheetTimers]);
+
   // Sesiunea salvată în browser: dacă tokenul mai e valid, utilizatorul rămâne conectat.
   useEffect(() => {
     const token = getToken();
@@ -89,14 +137,14 @@ export default function App() {
 
   // „For city halls” e doar pentru admini: dacă utilizatorul pierde accesul, revine pe hartă.
   useEffect(() => {
-    if (activeView === 'city' && !isAdmin) setActiveView('map');
-  }, [activeView, isAdmin]);
+    if (activeView === 'city' && !isAdmin) handleChangeView('map');
+  }, [activeView, isAdmin, handleChangeView]);
 
   const handleLogin = (nextUser, token) => {
     setToken(token);
     setUser(nextUser);
     showToast(`Signed in as ${nextUser.email}.`);
-    setActiveView('alerts');
+    handleChangeView('alerts');
   };
 
   const handleLogout = async () => {
@@ -108,31 +156,11 @@ export default function App() {
     clearToken();
     setUser(null);
     showToast('Signed out.');
-    setActiveView('map');
+    handleChangeView('map');
   };
 
-  // Modelul încărcat în bază, afișat în textele „Live data”. Se recitește la fiecare trecere
-  // pe Live, ca să urmeze backend-ul repornit pe altă bază. Fără backend rămâne null.
+  // 1. Perioadele disponibile în bază.
   useEffect(() => {
-    let alive = true;
-    getModelMetrics()
-      .then((m) => {
-        if (alive) setModelVersion(m?.model_version ?? null);
-      })
-      .catch(() => {
-        if (alive) setModelVersion(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [liveRequest]);
-
-  const isLive = dataMode === 'real';
-
-  // 1. Perioadele: cerute la trecerea pe Live, până la primul răspuns reușit.
-  const periodsLoaded = periodsResult != null && !periodsResult.error;
-  useEffect(() => {
-    if (liveRequest === 0 || periodsLoaded) return undefined;
     const controller = new AbortController();
     getPeriods({ signal: controller.signal })
       .then((periods) => {
@@ -140,20 +168,20 @@ export default function App() {
         const sorted = [...periods]
           .sort((a, b) => a.start_date.localeCompare(b.start_date))
           .map((p) => ({ ...p, label: formatPeriodLabel(p) }));
-        setPeriodsResult({ request: liveRequest, periods: sorted, error: null });
+        setPeriodsResult({ periods: sorted, error: null });
       })
       .catch((error) => {
-        if (!controller.signal.aborted) setPeriodsResult({ request: liveRequest, periods: NO_PERIODS, error });
+        if (!controller.signal.aborted) setPeriodsResult({ periods: NO_PERIODS, error });
       });
     return () => controller.abort();
-  }, [liveRequest, periodsLoaded]);
+  }, []);
 
   const livePeriods = periodsResult?.periods ?? NO_PERIODS;
   // Implicit: ultima perioadă, până când utilizatorul alege alta pe slider.
   const livePeriodId = chosenPeriodId ?? livePeriods[livePeriods.length - 1]?.id ?? null;
 
   // 2. Straturile (celulele de risc + pixelii NO2) pentru perioada aleasă.
-  const layersKey = isLive && livePeriodId != null ? `${livePeriodId}|${liveRequest}` : null;
+  const layersKey = livePeriodId != null ? String(livePeriodId) : null;
   useEffect(() => {
     if (layersKey == null) return undefined;
     // Cererea pentru o perioadă depășită se oprește (abort), nu doar se ignoră.
@@ -175,8 +203,8 @@ export default function App() {
 
   // 3. Riscul în punctul ales (click pe hartă, căutare, locația curentă).
   const pointKey =
-    isLive && livePeriodId != null
-      ? `${livePeriodId}|${liveRequest}|${selectedPoint.lat}|${selectedPoint.lng}`
+    livePeriodId != null
+      ? `${livePeriodId}|${selectedPoint.lat}|${selectedPoint.lng}`
       : null;
   useEffect(() => {
     if (pointKey == null) return undefined;
@@ -195,10 +223,9 @@ export default function App() {
   }, [pointKey, selectedPoint.lat, selectedPoint.lng, livePeriodId]);
 
   // Stările derivate din răspunsuri.
-  const livePoint = useMemo(() => {
-    if (pointKey == null) return POINT_IDLE;
-    return pointResult?.key === pointKey ? pointResult : POINT_LOADING;
-  }, [pointKey, pointResult]);
+  // Cât timp se încarcă un punct nou, rămâne afișat rezultatul anterior (fără „pâlpâit”).
+  const livePoint = pointResult ?? POINT_IDLE;
+  const pointLoading = pointKey != null && pointResult?.key !== pointKey;
 
   // Cât timp se încarcă o perioadă nouă, rămâne desenată cea de dinainte (fără „pâlpâit”).
   const liveLayers = useMemo(
@@ -206,38 +233,19 @@ export default function App() {
     [layersResult]
   );
 
-  let liveStatus = 'idle'; // idle | loading | ready | empty | error
-  if (isLive) {
-    if (!periodsResult || (periodsResult.error && periodsResult.request !== liveRequest)) liveStatus = 'loading';
-    else if (periodsResult.error) liveStatus = 'error';
-    else if (!livePeriods.length) liveStatus = 'empty';
-    else if (layersResult?.key !== layersKey) liveStatus = 'loading';
-    else if (layersResult.error) liveStatus = 'error';
-    else liveStatus = layersResult.risk.features.length ? 'ready' : 'empty';
-  }
+  let liveStatus = 'loading'; // loading | ready | empty | error
+  if (!periodsResult) liveStatus = 'loading';
+  else if (periodsResult.error) liveStatus = 'error';
+  else if (!livePeriods.length) liveStatus = 'empty';
+  else if (layersResult?.key !== layersKey) liveStatus = 'loading';
+  else if (layersResult.error) liveStatus = 'error';
+  else liveStatus = layersResult.risk.features.length ? 'ready' : 'empty';
 
-  const riskPending = isLive && livePoint.status === 'loading';
+  const riskPending = liveStatus === 'loading' || pointLoading;
 
-  const riskLevel = useMemo(
-    () =>
-      isLive
-        ? liveRiskLevel(livePoint)
-        : computeAmbrosiaRisk(selectedPoint, dataMode, periodIndex, season),
-    [isLive, livePoint, selectedPoint, dataMode, periodIndex, season]
-  );
-
-  const no2Info = useMemo(
-    () => (isLive ? liveNo2Info(livePoint) : computeNo2Level(selectedPoint, dataMode, periodIndex)),
-    [isLive, livePoint, selectedPoint, dataMode, periodIndex]
-  );
-
-  const nearestHR = useMemo(
-    () =>
-      isLive
-        ? liveNearestHighRisk(livePoint)
-        : computeNearestHighRisk(selectedPoint, dataMode, periodIndex, season),
-    [isLive, livePoint, selectedPoint, dataMode, periodIndex, season]
-  );
+  const riskLevel = useMemo(() => liveRiskLevel(livePoint), [livePoint]);
+  const no2Info = useMemo(() => liveNo2Info(livePoint), [livePoint]);
+  const nearestHR = useMemo(() => liveNearestHighRisk(livePoint), [livePoint]);
 
   const handleSelectLocation = useCallback((latlng, name = null, sector = null, fly = false) => {
     let resolvedName = name;
@@ -266,17 +274,6 @@ export default function App() {
     }
   }, []);
 
-  const handleToggleDataMode = () => {
-    const next = dataMode === 'illustrative' ? 'real' : 'illustrative';
-    setDataMode(next);
-    if (next === 'real') setLiveRequest((n) => n + 1);
-    showToast(
-      next === 'real'
-        ? `Live data: risk map from the satellite data${modelVersion ? ` (${modelVersion})` : ''}.`
-        : 'Switched to demo data (illustrative).'
-    );
-  };
-
   // useCallback: îl folosește și redarea automată (▶) din MapPanels, într-un effect.
   const handleChangeLivePeriod = useCallback(
     (idx, notify) => {
@@ -297,21 +294,17 @@ export default function App() {
   }, [livePeriods]);
   const peakPeriodId = countedPeakPeriod?.id ?? livePeakId;
 
-  // Din „For city halls”: harta în Live, pe decada terenului, centrată pe el.
+  // Din „For city halls”: harta pe decada terenului, centrată pe el.
   const handleShowPlot = (plot, periodId) => {
-    if (dataMode !== 'real') {
-      setDataMode('real');
-      setLiveRequest((n) => n + 1);
-    }
     setChosenPeriodId(periodId);
-    setActiveView('map');
+    handleChangeView('map');
     handleSelectLocation({ lat: plot.lat, lng: plot.lon }, `Plot ${plot.id}`, plot.sector);
     // Harta e redimensionată la revenirea pe ea (MapCanvas, ~100 ms); zborul vine după.
     setTimeout(() => mapRef.current?.flyTo(plot.lon, plot.lat, 15), 250);
     showToast(`Plot ${plot.id} · ${plot.sector} · ${plot.area_ha.toFixed(1)} ha.`);
   };
 
-  // „Peak” în Live: decada cu cele mai multe celule „high”. O singură cerere pe tot sezonul
+  // „Peak”: decada cu cele mai multe celule „high”. O singură cerere pe tot sezonul
   // (celulele vin ordonate după risc, deci toate cele „high” intră în primele 50 000);
   // rezultatul se ține minte pentru apăsările următoare.
   const jumpToLivePeak = async () => {
@@ -357,36 +350,16 @@ export default function App() {
     }
   };
 
-  const handleChangePeriod = (idx, notify) => {
-    setPeriodIndex(idx);
-    setSeason(idx === DEMO_PEAK_PERIOD ? 'peak' : 'today');
-    if (notify) {
-      const p = getPeriod(idx);
-      showToast(`Period: ${p.label} (${p.desc}).`);
-    }
-  };
-
   const handleChangeSeason = (nextSeason) => {
-    if (isLive) {
-      // Live: „Latest” = ultima decadă încărcată, „Peak” = decada cu cele mai multe celule „high”.
-      if (nextSeason === 'peak') {
-        jumpToLivePeak();
-      } else if (livePeriods.length) {
-        const last = livePeriods[livePeriods.length - 1];
-        setChosenPeriodId(last.id);
-        showToast(`Latest period: ${last.label}.`);
-      }
-      return;
+    // „Latest” = ultima decadă încărcată, „Peak” = decada cu cele mai multe celule „high”.
+    if (nextSeason === 'peak') {
+      setLayers((prev) => (prev.s2 ? prev : { ...prev, s2: true }));
+      jumpToLivePeak();
+    } else if (livePeriods.length) {
+      const last = livePeriods[livePeriods.length - 1];
+      setChosenPeriodId(last.id);
+      showToast(`Latest period: ${last.label}.`);
     }
-    setSeason(nextSeason);
-    if (dataMode === 'illustrative') {
-      setPeriodIndex(nextSeason === 'peak' ? DEMO_PEAK_PERIOD : DEMO_DEFAULT_PERIOD);
-    }
-    showToast(
-      nextSeason === 'peak'
-        ? 'Showing August–September peak ambrosia zones.'
-        : 'Showing Today view.'
-    );
   };
 
   return (
@@ -398,20 +371,12 @@ export default function App() {
         riskPending={riskPending}
         onMapClick={(lngLat) => handleSelectLocation(lngLat)}
         layers={layers}
-        dataMode={dataMode}
-        periodIndex={periodIndex}
-        season={season}
         liveLayers={liveLayers}
         activeView={activeView}
         showToast={showToast}
       />
 
-      <TopBar
-        activeView={activeView}
-        onChangeView={setActiveView}
-        userEmail={user?.email}
-        isAdmin={isAdmin}
-      />
+      <TopBar activeView={activeView} onChangeView={handleChangeView} user={user} isAdmin={isAdmin} />
 
       {activeView === 'map' && (
         <MapPanels
@@ -421,11 +386,6 @@ export default function App() {
           nearestHR={nearestHR}
           layers={layers}
           setLayers={setLayers}
-          dataMode={dataMode}
-          onToggleDataMode={handleToggleDataMode}
-          periodIndex={periodIndex}
-          onChangePeriod={handleChangePeriod}
-          season={season}
           onChangeSeason={handleChangeSeason}
           livePeriods={livePeriods}
           livePeriodId={livePeriodId}
@@ -439,39 +399,58 @@ export default function App() {
         />
       )}
 
-      {activeView === 'login' && (
-        <LoginView
-          user={user}
-          onLogin={handleLogin}
-          onUpdated={setUser}
-          onLogout={handleLogout}
-          onContinue={() => setActiveView('alerts')}
-          showToast={showToast}
-        />
+      {renderedView && (
+        <div
+          className={`view-sheet ${renderedView === 'account' ? 'view-sheet--modal' : ''} ${sheetOpen ? 'open' : ''}`}
+          onClick={renderedView === 'account' ? () => handleChangeView('map') : undefined}
+        >
+          {renderedView === 'alerts' && (
+            <AlertsView selectedPoint={selectedPoint} riskLevel={riskLevel} showToast={showToast} />
+          )}
+
+          {renderedView === 'city' && isAdmin && (
+            <CityHallsView
+              kpiWaiting={kpiWaiting}
+              showToast={showToast}
+              onShowPlot={handleShowPlot}
+              isAdmin={isAdmin}
+            />
+          )}
+
+          {renderedView === 'about' && <AboutView />}
+
+          {renderedView === 'report' && (
+            <ReportView
+              selectedPoint={selectedPoint}
+              onReportSubmitted={() => setKpiWaiting((n) => n + 1)}
+              showToast={showToast}
+            />
+          )}
+
+          {renderedView === 'account' && (
+            <div onClick={(e) => e.stopPropagation()}>
+              <LoginView
+                user={user}
+                onLogin={handleLogin}
+                onLogout={handleLogout}
+                onContinue={() => handleChangeView('alerts')}
+                showToast={showToast}
+              />
+            </div>
+          )}
+        </div>
       )}
 
-      {activeView === 'alerts' && (
-        <AlertsView selectedPoint={selectedPoint} riskLevel={riskLevel} showToast={showToast} />
-      )}
-
-      {activeView === 'city' && isAdmin && (
-        <CityHallsView
-          kpiWaiting={kpiWaiting}
-          showToast={showToast}
-          onShowPlot={handleShowPlot}
-          isAdmin={user?.role === 'admin'}
-        />
-      )}
-
-      {activeView === 'about' && <AboutView />}
-
-      {activeView === 'report' && (
-        <ReportView
-          selectedPoint={selectedPoint}
-          onReportSubmitted={() => setKpiWaiting((n) => n + 1)}
-          showToast={showToast}
-        />
-      )}
+      <button
+        className={`about-help-btn ${activeView === 'about' ? 'active' : ''}`}
+        type="button"
+        title="About the data"
+        aria-label="About the data"
+        aria-pressed={activeView === 'about'}
+        onClick={() => handleChangeView('about')}
+      >
+        ?
+      </button>
 
       <ThemeFab
         isLightMode={isLightMode}

@@ -21,9 +21,9 @@ export default function AlertsView({ selectedPoint, riskLevel, showToast }) {
       place: selectedPoint.name === 'Selected point' ? selectedPoint.sector : selectedPoint.name,
       threshold: 'Moderate or higher',
       time: '07:00, before I leave',
-      status: `${riskLabel} now*`,
+      status: `${riskLabel} now`,
       statusClass,
-      push: true, email: true, sms: false, seasonOnly: true, includeNo2: true,
+      push: true, email: true, seasonOnly: true, includeNo2: true,
     };
     setSavedAlerts((prev) => [...prev, newItem]);
     setActiveId(newId);
@@ -32,13 +32,13 @@ export default function AlertsView({ selectedPoint, riskLevel, showToast }) {
 
   const handleDelete = () => {
     if (savedAlerts.length <= 1) {
-      showToast('Keep at least one saved location in this demo.');
+      showToast('Keep at least one saved location.');
       return;
     }
     const remaining = savedAlerts.filter((a) => a.id !== activeAlert.id);
     setSavedAlerts(remaining);
     setActiveId(remaining[0].id);
-    showToast(`Removed "${activeAlert.title} · ${activeAlert.place}" from demo alerts.`);
+    showToast(`Removed "${activeAlert.title} · ${activeAlert.place}" from saved alerts.`);
   };
 
   return (
@@ -83,12 +83,11 @@ export default function AlertsView({ selectedPoint, riskLevel, showToast }) {
           <label>How to reach me</label>
           <label className="inline-check"><input type="checkbox" checked={activeAlert.push} onChange={(e) => updateActiveField('push', e.target.checked)} /> Push notification</label>
           <label className="inline-check"><input type="checkbox" checked={activeAlert.email} onChange={(e) => updateActiveField('email', e.target.checked)} /> Email</label>
-          <label className="inline-check"><input type="checkbox" checked={activeAlert.sms} onChange={(e) => updateActiveField('sms', e.target.checked)} /> SMS</label>
           <label className="inline-check"><input type="checkbox" checked={activeAlert.seasonOnly} onChange={(e) => updateActiveField('seasonOnly', e.target.checked)} /> Only during ragweed season (July–October)</label>
           <label className="inline-check"><input type="checkbox" checked={activeAlert.includeNo2} onChange={(e) => updateActiveField('includeNo2', e.target.checked)} /> Include NO₂ warnings</label>
 
           <div style={{ marginTop: 16, display: 'flex', gap: 8 }}>
-            <button className="primary" onClick={() => showToast(`Alert settings saved for ${activeAlert.title} · ${activeAlert.place} (demo).`)}>Save alert</button>
+            <button className="primary" onClick={() => showToast(`Alert settings saved for ${activeAlert.title} · ${activeAlert.place}.`)}>Save alert</button>
             <button className="secondary" onClick={handleDelete}>Delete</button>
           </div>
         </div>
