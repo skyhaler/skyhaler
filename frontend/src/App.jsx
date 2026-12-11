@@ -21,13 +21,18 @@ import {
 const NO_PERIODS = [];
 const NO_LIVE_LAYERS = { risk: EMPTY_FC, no2: EMPTY_FC };
 const POINT_IDLE = { status: 'idle', data: null };
-const POINT_LOADING = { status: 'loading', data: null };
+const SHEET_SLIDE_MS = 300;
 
 export default function App() {
   const mapRef = useRef(null);
   const toastTimerRef = useRef(null);
 
   const [activeView, setActiveView] = useState('map');
+  const [renderedView, setRenderedView] = useState(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const renderedViewRef = useRef(null);
+  const sheetTimerRef = useRef(null);
+  const sheetRafRef = useRef(null);
   const [isLightMode, setIsLightMode] = useState(false);
   const [layers, setLayers] = useState({ s2: true, s5p: false });
   // Perioadele, straturile și riscul în punctul ales, toate din API.
@@ -63,6 +68,55 @@ export default function App() {
   useEffect(() => {
     document.body.classList.toggle('view-secondary', activeView !== 'map');
   }, [activeView]);
+
+  const clearSheetTimers = useCallback(() => {
+    clearTimeout(sheetTimerRef.current);
+    cancelAnimationFrame(sheetRafRef.current);
+  }, []);
+
+  const openSheet = useCallback((view) => {
+    renderedViewRef.current = view;
+    setRenderedView(view);
+    setSheetOpen(false);
+    sheetRafRef.current = requestAnimationFrame(() => {
+      sheetRafRef.current = requestAnimationFrame(() => {
+        setSheetOpen(true);
+      });
+    });
+  }, []);
+
+  const handleChangeView = useCallback(
+    (nextView) => {
+      if (nextView === activeView) return;
+      clearSheetTimers();
+      setActiveView(nextView);
+
+      if (nextView === 'map') {
+        if (renderedViewRef.current) {
+          setSheetOpen(false);
+          sheetTimerRef.current = setTimeout(() => {
+            renderedViewRef.current = null;
+            setRenderedView(null);
+          }, SHEET_SLIDE_MS);
+        }
+        return;
+      }
+
+      if (!renderedViewRef.current) {
+        openSheet(nextView);
+      } else if (renderedViewRef.current === nextView) {
+        setSheetOpen(true);
+      } else {
+        setSheetOpen(false);
+        sheetTimerRef.current = setTimeout(() => {
+          openSheet(nextView);
+        }, SHEET_SLIDE_MS);
+      }
+    },
+    [activeView, clearSheetTimers, openSheet]
+  );
+
+  useEffect(() => clearSheetTimers, [clearSheetTimers]);
 
   // Modelul încărcat în bază, afișat în eticheta „Live data”. Fără backend rămâne null.
   useEffect(() => {
@@ -141,10 +195,9 @@ export default function App() {
   }, [pointKey, selectedPoint.lat, selectedPoint.lng, livePeriodId]);
 
   // Stările derivate din răspunsuri.
-  const livePoint = useMemo(() => {
-    if (pointKey == null) return POINT_IDLE;
-    return pointResult?.key === pointKey ? pointResult : POINT_LOADING;
-  }, [pointKey, pointResult]);
+  // Cât timp se încarcă un punct nou, rămâne afișat rezultatul anterior (fără „pâlpâit”).
+  const livePoint = pointResult ?? POINT_IDLE;
+  const pointLoading = pointKey != null && pointResult?.key !== pointKey;
 
   // Cât timp se încarcă o perioadă nouă, rămâne desenată cea de dinainte (fără „pâlpâit”).
   const liveLayers = useMemo(
@@ -160,7 +213,7 @@ export default function App() {
   else if (layersResult.error) liveStatus = 'error';
   else liveStatus = layersResult.risk.features.length ? 'ready' : 'empty';
 
-  const riskPending = liveStatus === 'loading' || livePoint.status === 'loading';
+  const riskPending = liveStatus === 'loading' || pointLoading;
 
   const riskLevel = useMemo(() => liveRiskLevel(livePoint), [livePoint]);
   const no2Info = useMemo(() => liveNo2Info(livePoint), [livePoint]);
@@ -216,7 +269,7 @@ export default function App() {
   // Din „For city halls”: harta pe decada terenului, centrată pe el.
   const handleShowPlot = (plot, periodId) => {
     setChosenPeriodId(periodId);
-    setActiveView('map');
+    handleChangeView('map');
     handleSelectLocation({ lat: plot.lat, lng: plot.lon }, `Plot ${plot.id}`, plot.sector);
     // Harta e redimensionată la revenirea pe ea (MapCanvas, ~100 ms); zborul vine după.
     setTimeout(() => mapRef.current?.flyTo(plot.lon, plot.lat, 15), 250);
@@ -294,7 +347,7 @@ export default function App() {
         showToast={showToast}
       />
 
-      <TopBar activeView={activeView} onChangeView={setActiveView} />
+      <TopBar activeView={activeView} onChangeView={handleChangeView} />
 
       {activeView === 'map' && (
         <MapPanels
@@ -318,26 +371,30 @@ export default function App() {
         />
       )}
 
-      {activeView === 'alerts' && (
-        <AlertsView selectedPoint={selectedPoint} riskLevel={riskLevel} showToast={showToast} />
-      )}
+      {renderedView && (
+        <div className={`view-sheet ${sheetOpen ? 'open' : ''}`}>
+          {renderedView === 'alerts' && (
+            <AlertsView selectedPoint={selectedPoint} riskLevel={riskLevel} showToast={showToast} />
+          )}
 
-      {activeView === 'city' && (
-        <CityHallsView
-          kpiWaiting={kpiWaiting}
-          showToast={showToast}
-          onShowPlot={handleShowPlot}
-        />
-      )}
+          {renderedView === 'city' && (
+            <CityHallsView
+              kpiWaiting={kpiWaiting}
+              showToast={showToast}
+              onShowPlot={handleShowPlot}
+            />
+          )}
 
-      {activeView === 'about' && <AboutView />}
+          {renderedView === 'about' && <AboutView />}
 
-      {activeView === 'report' && (
-        <ReportView
-          selectedPoint={selectedPoint}
-          onReportSubmitted={() => setKpiWaiting((n) => n + 1)}
-          showToast={showToast}
-        />
+          {renderedView === 'report' && (
+            <ReportView
+              selectedPoint={selectedPoint}
+              onReportSubmitted={() => setKpiWaiting((n) => n + 1)}
+              showToast={showToast}
+            />
+          )}
+        </div>
       )}
 
       <ThemeFab

@@ -62,11 +62,11 @@ export const places = {
 };
 
 export const RISK_META = {
-  0: { label: 'No data',   guidance: 'No ambrosia risk data available at this location.' },
-  1: { label: 'Low',       guidance: 'Low ambrosia risk — favorable conditions for outdoor activities.' },
-  2: { label: 'Moderate',  guidance: 'Moderate ambrosia risk — consider limiting morning outdoor exposure.' },
-  3: { label: 'High',      guidance: 'High ambrosia risk — keep windows closed and carry allergy medication.' },
-  4: { label: 'Very high', guidance: 'Very high ambrosia risk — avoid prolonged outdoor exposure near vacant lots.' },
+  0: { label: 'No data' },
+  1: { label: 'Low' },
+  2: { label: 'Moderate' },
+  3: { label: 'High' },
+  4: { label: 'Very high' },
 };
 
 export const INITIAL_SAVED_ALERTS = [

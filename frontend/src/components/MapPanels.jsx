@@ -122,13 +122,11 @@ export default function MapPanels({
       ? `${selectedPoint.approx ? `${selectedPoint.lat.toFixed(4)}, ${selectedPoint.lng.toFixed(4)}` : selectedPoint.sector}`
       : 'Bucharest';
 
-  let guidance = riskInfo.guidance;
+  let guidance = null;
   if (!inBucharest) {
     guidance = 'Outside Bucharest coverage area — no ambrosia or air quality data available.';
   } else if (liveStatus === 'error') {
     guidance = 'Cannot reach the risk API — check that the backend is running.';
-  } else if (liveStatus === 'loading' || livePoint.status === 'loading') {
-    guidance = 'Loading the risk at this point…';
   } else if (livePoint.status === 'none') {
     guidance = 'No risk cell at this point — it is outside the mapped area.';
   } else if (livePoint.status === 'error') {
@@ -211,14 +209,12 @@ export default function MapPanels({
         <div className={`risk level-${riskLevel}`}>
           <small>Ambrosia pollen risk</small>
           <div className="riskstrong">
-            {inBucharest && (liveStatus === 'loading' || livePoint.status === 'loading') ? 'Loading…' : riskInfo.label}
+            {riskInfo.label}
           </div>
           <div className="riskbars">
             {[1, 2, 3, 4].map((i) => <span key={i} className={riskLevel > 0 && i <= riskLevel ? 'on' : ''} />)}
           </div>
-          <p className="risk-guidance">
-            {guidance}
-          </p>
+          {guidance && <p className="risk-guidance">{guidance}</p>}
         </div>
 
         <div className="nearest-card">
