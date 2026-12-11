@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { ESRI_SATELLITE_STYLE } from '../../data/bucharestData';
+import { createReport, getToken } from '../../utils/auth';
 
 export default function ReportView({ selectedPoint, onReportSubmitted, showToast }) {
   const mapContainerRef = useRef(null);
@@ -59,10 +60,24 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
     }
   };
 
-  const handleSubmit = () => {
-    onReportSubmitted();
-    setNotes('');
-    showToast(`Report submitted (${plotType}). Thank you for helping map Bucharest!`);
+  const handleSubmit = async () => {
+    // The pin is the source of truth: clicks, drags and typed coordinates (on blur) all move it.
+    const pin = markerRef.current?.getLngLat();
+    if (!pin) {
+      showToast('Place the pin on the map first.');
+      return;
+    }
+    try {
+      await createReport(
+        { lat: pin.lat, lng: pin.lng, plot_type: plotType, notes: notes.trim() || null },
+        getToken()
+      );
+      onReportSubmitted();
+      setNotes('');
+      showToast(`Report submitted (${plotType}). Thank you for helping map Bucharest!`);
+    } catch (err) {
+      showToast(`Could not submit the report: ${err.message}`);
+    }
   };
 
   return (

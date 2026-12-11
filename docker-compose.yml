@@ -29,6 +29,16 @@ services:
     environment:
       # rf-v2 (skyhaler_rf) by default; SKYHALER_DB=skyhaler switches to rules-v1.
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-skyhaler}:${POSTGRES_PASSWORD:-skyhaler}@db:5432/${SKYHALER_DB:-skyhaler_rf}
+      # Sign-in codes and alerts. Empty = nothing is sent, the message is only written to
+      # the backend log (development mode). Put the real values in .env, never in git.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
     depends_on:
       db:
         condition: service_healthy

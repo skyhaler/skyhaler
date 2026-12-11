@@ -5,6 +5,7 @@ const NAV_ITEMS = [
 ];
 
 export default function TopBar({ activeView, onChangeView, user }) {
+  // App.jsx gives admin accounts the role 'city_hall' here; citizens never see the tab.
   const isCityHall = user?.role === 'city_hall';
   const visibleItems = NAV_ITEMS.filter((item) => !item.cityHallOnly || isCityHall);
 
@@ -15,6 +16,7 @@ export default function TopBar({ activeView, onChangeView, user }) {
           <span className="logo" aria-hidden="true"><i /><i /><i /><i /></span>
           Skyhaler
         </div>
+        <div className="city"><span className="city-dot" />Bucharest</div>
       </div>
 
       <nav className="topnav" aria-label="Primary navigation">
