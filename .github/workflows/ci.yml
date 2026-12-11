@@ -1,0 +1,162 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      db:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: skyhaler
+          POSTGRES_PASSWORD: skyhaler
+          POSTGRES_DB: skyhaler_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U skyhaler -d skyhaler_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # The integration tests truncate their tables, so they run against a throwaway
+      # database whose name ends in _test (enforced by test_risk_postgis.py).
+      DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test
+      SKYHALER_TEST_DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pip install -r requirements.txt
+
+      - name: Apply migrations to an empty database
+        run: alembic upgrade head
+
+      - name: Run ruff check
+        run: ruff check .
+
+      - name: Run ruff format check
+        run: ruff format --check .
+
+      - name: Run pytest
+        run: pytest -v
+
+  processing:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: processing
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,loader,rf]"
+
+      - name: Run ruff check
+        run: ruff check .
+
+      - name: Run ruff format check
+        run: ruff format --check .
+
+      - name: Run pytest
+        run: pytest -v
+
+  loader:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: skyhaler
+          POSTGRES_PASSWORD: skyhaler
+          POSTGRES_DB: skyhaler
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U skyhaler -d skyhaler"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install -e "./processing[dev,loader]"
+
+      - name: Create the _test database
+        run: |
+          python - <<'PY'
+          import psycopg2
+
+          conn = psycopg2.connect("postgresql://skyhaler:skyhaler@localhost:5432/skyhaler")
+          conn.autocommit = True
+          with conn.cursor() as cur:
+              cur.execute("SELECT 1 FROM pg_database WHERE datname = 'skyhaler_test'")
+              if cur.fetchone() is None:
+                  cur.execute("CREATE DATABASE skyhaler_test")
+          conn.close()
+          PY
+
+      - name: Apply migrations to an empty database
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler
+        run: alembic upgrade head
+
+      - name: Apply migrations to the _test database
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test
+        run: alembic upgrade head
+
+      - name: Reload all results into the empty database
+        working-directory: processing
+        env:
+          # SQLAlchemy-style URL on purpose: the loader must normalize it for psycopg2.
+          SKYHALER_TEST_DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler
+        run: pytest tests/test_loader_postgres.py -v
+
+      - name: Run training PostGIS tests
+        working-directory: processing
+        env:
+          SKYHALER_TEST_DATABASE_URL: postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler_test
+        run: |
+          set -o pipefail
+          pytest tests/test_training_postgis.py -v | tee /tmp/training-postgis.log
+          if grep -q "SKIPPED" /tmp/training-postgis.log; then
+            echo "::error::PostGIS training tests were skipped"
+            exit 1
+          fi

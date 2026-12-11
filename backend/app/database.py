@@ -1,11 +1,9 @@
-import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql+psycopg2://skyhaler:skyhaler@localhost:5432/skyhaler",
-)
+from app.core.config import settings
+
+DATABASE_URL = settings.DATABASE_URL
 
 
 class Base(DeclarativeBase):

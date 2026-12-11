@@ -13,6 +13,12 @@ __pycache__/
 .env
 !.env.example
 
+# Local data (imagery, exports, quick-looks): never commit, licence is private-only
+data/
+*.gpkg
+processing/aoi/sectors.geojson
+!frontend/src/data/
+
 # Tooling caches
 .pytest_cache/
 .mypy_cache/

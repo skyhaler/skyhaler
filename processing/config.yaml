@@ -1,0 +1,67 @@
+# Skyhaler processing configuration: single source of truth for all non-secret parameters.
+# Secrets and per-person values (GEE_PROJECT, GEE_SERVICE_ACCOUNT_KEY) come from .env, never from here.
+# Relative paths are resolved against the processing/ folder.
+
+aoi:
+  file: aoi/bucharest.geojson # Study area boundary (Municipiul București, OSM relation 377733)
+  buffer_m: 0 # DECIDE: buffer around the AOI in metres; >0 includes a strip of Ilfov
+
+season:
+  year: 2023 # Analysis year: matches the Pléiades Neo VHR scene (2023-08-02); team assets cover 2023-2025
+  start: "07-01" # First day of the season (MM-DD)
+  end: "09-30" # Last day of the season (MM-DD), inclusive
+  composite: dekad # DECIDE: composite windows; dekad = days 1-10, 11-20, 21-month end; or month
+
+crs:
+  storage: "EPSG:4326" # CRS for stored/exported vectors and GeoJSON (WGS 84)
+  metric: "EPSG:32635" # Metric CRS for buffers, areas and the analysis grid (UTM 35N)
+
+grid_resolution_m: 10 # Analysis grid cell size in metres (native Sentinel-2 10 m bands)
+
+inputs:
+  source: assets # gee = public Earth Engine collections; assets = the team's monthly S1/S2 and dekad S5P assets (2023-2025, May-Sep)
+
+sentinel2:
+  collection: "COPERNICUS/S2_SR_HARMONIZED" # Surface reflectance, harmonised across processing baselines
+  cloud_score_collection: "GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED" # Cloud Score+ (per-pixel clear-sky quality)
+  cloud_score_band: cs_cdf # Cloud Score+ band used for masking (cs_cdf = less sensitive to illumination)
+  cloud_score_threshold: 0.6 # Cloud Score+ cs_cdf: keep pixels with score >= this value
+  indices: [NDVI, NDRE, NDMI, MNDWI, BSI] # Spectral indices added to every composite
+
+sentinel1:
+  collection: "COPERNICUS/S1_GRD" # C-band SAR, ground range detected
+  polarisations: ["VV", "VH"] # Polarisations to load
+  instrument_mode: IW # Interferometric Wide swath (standard land mode, 10 m GRD)
+  orbit_pass: DESCENDING # ASCENDING, DESCENDING or BOTH; one pass keeps the incidence angle stable
+  noise_floor_db: -30.0 # Backscatter below this value (dB) is treated as noise/border and masked
+
+sentinel5p:
+  collection: "COPERNICUS/S5P/OFFL/L3_NO2" # TROPOMI offline NO2 (L3)
+  qa_min: 0.75 # Minimum qa_value for a valid NO2 pixel
+  normalise_percentiles: [5, 95] # Low/high percentiles used to scale NO2 to 0..1
+  buffer_m: 10000 # Extra margin around the AOI (on top of aoi.buffer_m): the pixels are ~1.1 km, so edge cells need neighbours
+
+export:
+  destination: asset # asset = shared Earth Engine assets in the team project; drive = your own Google Drive
+  asset_folder: composites # Folder below projects/<GEE_PROJECT>/assets/ (created if missing)
+  drive_folder: skyhaler_composites # Google Drive folder, used only when destination is drive
+  quicklook_dir: ../data/quicklook # Local visual-check output (data/ is git-ignored)
+
+risk:
+  k: 0.5 # Multiplier strength in risk = score * (1 + k * no2_norm); risk lies in [0, 1 + k]; rationale: docs/REQUIREMENTS.md section 9.5
+  thresholds: [0.1902, 0.6400] # p50 and p90 of risk_value for rf-v2 with season-normalised NO2 (scripts/suggest_thresholds.py --model-version rf-v2, 220 536 cells with score > 0, all 2023 windows): < 0.1902 low, 0.1902-0.6400 medium, >= 0.6400 high. Applied at load time; rules-v1 used [0.0669, 0.3872]
+  thresholds_calibrated_for: multiplicative_amplifier # Formula the breaks were calibrated on; the loader warns while it differs
+  thresholds_model: rf-v2 # model_version the breaks belong to; load_results.py refuses another --model-version (rules-v1: thresholds [0.0669, 0.3872], thresholds_model rules-v1)
+  resolution_m: 100 # Cell size used by the DB loader when aggregating rasters; 0 = native
+
+vhr:
+  # Licensed VHR imagery (AIM Space, ROSPIN masterclass): educational use only, never commit,
+  # upload or host it; delete all copies by 2027-01-31. Both folders are under the git-ignored data/.
+  source_dir: ../data/vhr/raw # Colab GeoTIFFs <SENSOR>_<YYYYMMDD>[_<scene>]_<PRODUCT>.tif
+  output_dir: ../data/vhr/cog # Reprojected (crs.metric), AOI-clipped COGs, VRT mosaics, manifest.json
+  sensors: [KOMPSAT3A, PLEIADESNEO, SPOT7] # VHR sensors over Bucharest (KOMPSAT2 is Sighisoara, Landsat is 30 m)
+  resampling: bilinear # Resampling used when reprojecting (bilinear keeps edges smooth for visual labelling)
+  mask_outside_aoi: true # Pixels outside the AOI polygon become nodata (the extent is the AOI bounding box)
+  blocksize: 512 # COG tile size in pixels
+  resolution_m: # Fixed output pixel size (m) per sensor; the others keep their native size
+    PLEIADESNEO: 0.3 # The Colab file is in degrees (0.30 x 0.21 m); 0.3 m is the sensor's native size
