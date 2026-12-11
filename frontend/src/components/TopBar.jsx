@@ -1,13 +1,15 @@
 const NAV_ITEMS = [
-  { id: 'map', label: 'Map' },
-  { id: 'alerts', label: 'My alerts' },
+  { id: 'map', label: 'Map', requiresAuth: true },
+  { id: 'alerts', label: 'My alerts', requiresAuth: true },
   { id: 'city', label: 'Reports', cityHallOnly: true },
 ];
 
 export default function TopBar({ activeView, onChangeView, user }) {
   // App.jsx gives admin accounts the role 'city_hall' here; citizens never see the tab.
   const isCityHall = user?.role === 'city_hall';
-  const visibleItems = NAV_ITEMS.filter((item) => !item.cityHallOnly || isCityHall);
+  const visibleItems = NAV_ITEMS.filter(
+    (item) => (!item.cityHallOnly || isCityHall) && (!item.requiresAuth || user)
+  );
 
   return (
     <>
@@ -16,20 +18,21 @@ export default function TopBar({ activeView, onChangeView, user }) {
           <span className="logo" aria-hidden="true"><i /><i /><i /><i /></span>
           Skyhaler
         </div>
-        <div className="city"><span className="city-dot" />Bucharest</div>
       </div>
 
-      <nav className="topnav" aria-label="Primary navigation">
-        {visibleItems.map((item) => (
-          <button
-            key={item.id}
-            className={activeView === item.id ? 'active' : ''}
-            onClick={() => onChangeView(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </nav>
+      {visibleItems.length > 0 && (
+        <nav className="topnav" aria-label="Primary navigation">
+          {visibleItems.map((item) => (
+            <button
+              key={item.id}
+              className={activeView === item.id ? 'active' : ''}
+              onClick={() => onChangeView(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      )}
 
       <div className="top-actions">
         <button

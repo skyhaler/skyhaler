@@ -301,32 +301,6 @@
     .logo i:nth-child(3) { background: #8eba63; }
     .logo i:nth-child(4) { background: #22b587; }
 
-    .city {
-      background: var(--pill-bg);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      border: 1px solid var(--border-panel);
-      padding: 12px 15px;
-      border-radius: 14px;
-      font-weight: 700;
-      font-size: 12px;
-      color: var(--text-primary);
-      box-shadow: var(--shadow-sm);
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      transition: background-color 0.28s ease, border-color 0.28s ease, color 0.28s ease;
-    }
-
-    .city-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #22c58b;
-      box-shadow: 0 0 8px rgba(34, 197, 139, 0.72);
-      display: inline-block;
-    }
-
     .topnav {
       position: absolute;
       z-index: 800;
@@ -1718,9 +1692,6 @@
         font-size: 15px;
         padding: 9px 12px;
         border-radius: 12px;
-      }
-      .city {
-        display: none;
       }
       .top-actions {
         right: 10px;

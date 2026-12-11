@@ -97,6 +97,7 @@ export default function App() {
   const handleChangeView = useCallback(
     (nextView) => {
       if (nextView === 'city' && !isCityHall) return;
+      if (nextView === 'alerts' && !user) return;
       const targetView = nextView === activeView && nextView !== 'map' ? 'map' : nextView;
       if (targetView === activeView) return;
       clearSheetTimers();
@@ -124,7 +125,7 @@ export default function App() {
         }, SHEET_SLIDE_MS);
       }
     },
-    [activeView, clearSheetTimers, openSheet, isCityHall]
+    [activeView, clearSheetTimers, openSheet, isCityHall, user]
   );
 
   useEffect(() => clearSheetTimers, [clearSheetTimers]);
