@@ -146,7 +146,7 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot, isAdm
             >
               {(periods ?? []).map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.label}{p.id === peakPeriodId ? ' (peak)' : ''} · {p.high_cells ?? 0} high cells
+                  {p.label}
                 </option>
               ))}
             </select>
