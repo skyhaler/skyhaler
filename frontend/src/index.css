@@ -330,6 +330,7 @@
       left: 50%;
       transform: translateX(-50%);
       display: flex;
+      justify-content: center;
       gap: 5px;
       background: var(--pill-bg);
       backdrop-filter: blur(14px);
@@ -363,11 +364,17 @@
       color: #ffffff;
     }
 
-    .reportcta {
+    .top-actions {
       position: absolute;
       right: 22px;
       top: 20px;
       z-index: 801;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .reportcta {
       height: 44px;
       background: var(--cta-yellow);
       color: var(--cta-ink);
@@ -387,6 +394,53 @@
 
     .reportcta.active {
       box-shadow: 0 0 0 3px var(--text-primary), var(--shadow-sm);
+    }
+
+    .user-btn {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 1px solid var(--border-panel);
+      background: var(--pill-bg);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      color: var(--text-primary);
+      box-shadow: var(--shadow-sm);
+      display: grid;
+      place-items: center;
+      padding: 0;
+      transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
+    }
+
+    .user-btn svg {
+      width: 20px;
+      height: 20px;
+    }
+
+    .user-btn:hover:not(.active) {
+      background: var(--surface-hover);
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+
+    .user-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .user-btn.signed-in::after {
+      content: '';
+      position: absolute;
+      right: 3px;
+      bottom: 3px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #22c58b;
+      border: 2px solid var(--surface);
+      box-shadow: 0 0 6px rgba(34, 197, 139, 0.7);
     }
 
     /* =========================================================
@@ -987,33 +1041,13 @@
       user-select: none;
     }
 
-    .bottomleft {
-      position: absolute;
-      left: 22px;
-      bottom: 26px;
-      z-index: 690;
-      display: flex;
-      gap: 7px;
-      align-items: center;
-    }
-
-    .chip {
-      font-size: 10px;
-      font-weight: 700;
-      padding: 8px 12px;
-      background: var(--chip-bg);
-      color: var(--text-primary);
-      border: 1px solid var(--border-panel);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-      border-radius: 14px;
-      box-shadow: var(--shadow-sm);
-      transition: background-color 0.28s ease, color 0.28s ease;
-    }
-
     .about-help-btn {
-      width: 34px;
-      height: 34px;
+      position: fixed;
+      left: 22px;
+      bottom: 28px;
+      z-index: 950;
+      width: 36px;
+      height: 36px;
       border-radius: 50%;
       border: 1px solid var(--border-panel);
       background: rgba(14, 26, 22, 0.36);
@@ -1027,7 +1061,7 @@
       padding: 0;
       opacity: 0.78;
       box-shadow: var(--shadow-sm);
-      transition: opacity 0.18s ease, background-color 0.2s ease, border-color 0.2s ease, transform 0.16s ease;
+      transition: opacity 0.18s ease, background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.16s ease;
     }
 
     body.light-mode .about-help-btn {
@@ -1039,6 +1073,13 @@
       background: var(--pill-bg);
       border-color: var(--accent);
       transform: scale(1.06);
+    }
+
+    .about-help-btn.active {
+      opacity: 1;
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
     }
 
     .about-help-btn:active {
@@ -1164,6 +1205,42 @@
       opacity: 1;
       pointer-events: auto;
       transform: translateY(0);
+    }
+
+    /* Compact translucent backdrop modal (Account) */
+    .view-sheet.view-sheet--modal {
+      inset: 0;
+      z-index: 790;
+      background: rgba(6, 14, 11, 0.54);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      transform: none;
+      transition: opacity 0.24s ease;
+    }
+
+    body.light-mode .view-sheet.view-sheet--modal {
+      background: rgba(12, 28, 22, 0.36);
+    }
+
+    .view-sheet.view-sheet--modal .view--modal {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 96px 16px 40px;
+    }
+
+    .view-sheet.view-sheet--modal .account-wrap {
+      transform: translateY(44px) scale(0.98);
+      opacity: 0;
+      transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+    }
+
+    .view-sheet.view-sheet--modal.open .account-wrap {
+      transform: translateY(0) scale(1);
+      opacity: 1;
     }
 
     .view {
@@ -1571,13 +1648,24 @@
       .city {
         display: none;
       }
-      .reportcta {
+      .top-actions {
         right: 10px;
         top: 10px;
+        gap: 6px;
+      }
+      .reportcta {
         height: 38px;
         font-size: 11.5px;
         padding: 0 13px;
         border-radius: 11px;
+      }
+      .user-btn {
+        width: 38px;
+        height: 38px;
+      }
+      .user-btn svg {
+        width: 18px;
+        height: 18px;
       }
       .topnav {
         top: 58px;
@@ -1688,15 +1776,17 @@
         right: 15px;
         bottom: 248px;
       }
-      .bottomleft {
+      .about-help-btn {
         top: 112px;
         right: 10px;
         left: auto;
         bottom: auto;
-        z-index: 750;
       }
-      .bottomleft .chip {
-        display: none;
+      body.view-secondary .about-help-btn {
+        top: auto;
+        right: auto;
+        left: 16px;
+        bottom: 24px;
       }
       .hintpill {
         display: none;
@@ -1850,4 +1940,113 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* Account View */
+.account-wrap {
+  width: 100%;
+  max-width: 420px;
+  margin: auto;
+}
+
+.account-card {
+  margin-top: 0;
+  border-radius: 22px;
+  padding: 24px;
+  box-shadow: var(--shadow-panel);
+}
+
+.account-title {
+  font-size: 24px !important;
+  margin: 0 0 10px !important;
+}
+
+.account-card > strong {
+  display: block;
+  font-size: 14px;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.account-desc {
+  margin: 8px 0 4px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.account-desc b {
+  color: var(--text-primary);
+}
+
+.account-error {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--status-high-bg);
+  color: var(--status-high-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.account-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.account-actions button {
+  width: 100%;
+}
+
+.account-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.code-input {
+  text-align: center;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.35em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.account-profile {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.account-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 22px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.account-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.account-meta strong {
+  font-size: 16px;
+  color: var(--text-primary);
+}
+
+.account-email {
+  font-size: 13px;
+  color: var(--text-secondary);
+  word-break: break-all;
 }

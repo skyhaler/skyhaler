@@ -23,7 +23,7 @@ export default function AlertsView({ selectedPoint, riskLevel, showToast }) {
       time: '07:00, before I leave',
       status: `${riskLabel} now`,
       statusClass,
-      push: true, email: true, sms: false, seasonOnly: true, includeNo2: true,
+      push: true, email: true, seasonOnly: true, includeNo2: true,
     };
     setSavedAlerts((prev) => [...prev, newItem]);
     setActiveId(newId);
@@ -83,7 +83,6 @@ export default function AlertsView({ selectedPoint, riskLevel, showToast }) {
           <label>How to reach me</label>
           <label className="inline-check"><input type="checkbox" checked={activeAlert.push} onChange={(e) => updateActiveField('push', e.target.checked)} /> Push notification</label>
           <label className="inline-check"><input type="checkbox" checked={activeAlert.email} onChange={(e) => updateActiveField('email', e.target.checked)} /> Email</label>
-          <label className="inline-check"><input type="checkbox" checked={activeAlert.sms} onChange={(e) => updateActiveField('sms', e.target.checked)} /> SMS</label>
           <label className="inline-check"><input type="checkbox" checked={activeAlert.seasonOnly} onChange={(e) => updateActiveField('seasonOnly', e.target.checked)} /> Only during ragweed season (July–October)</label>
           <label className="inline-check"><input type="checkbox" checked={activeAlert.includeNo2} onChange={(e) => updateActiveField('includeNo2', e.target.checked)} /> Include NO₂ warnings</label>
 

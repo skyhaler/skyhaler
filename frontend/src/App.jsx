@@ -6,6 +6,7 @@ import AlertsView from './components/views/AlertsView';
 import CityHallsView from './components/views/CityHallsView';
 import AboutView from './components/views/AboutView';
 import ReportView from './components/views/ReportView';
+import AccountView from './components/views/AccountView';
 import ThemeFab from './components/ThemeFab';
 import Toast from './components/Toast';
 import { getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
@@ -22,6 +23,16 @@ const NO_PERIODS = [];
 const NO_LIVE_LAYERS = { risk: EMPTY_FC, no2: EMPTY_FC };
 const POINT_IDLE = { status: 'idle', data: null };
 const SHEET_SLIDE_MS = 300;
+const USER_STORAGE_KEY = 'skyhaler_user';
+
+function loadSavedUser() {
+  try {
+    const raw = localStorage.getItem(USER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
   const mapRef = useRef(null);
@@ -34,6 +45,7 @@ export default function App() {
   const sheetTimerRef = useRef(null);
   const sheetRafRef = useRef(null);
   const [isLightMode, setIsLightMode] = useState(false);
+  const [user, setUser] = useState(loadSavedUser);
   const [layers, setLayers] = useState({ s2: true, s5p: false });
   // Perioadele, straturile și riscul în punctul ales, toate din API.
   // Fiecare răspuns e păstrat împreună cu cererea lui (key). „Se încarcă” nu e o stare
@@ -53,6 +65,24 @@ export default function App() {
     name: 'Titan',
     sector: 'Sector 3, Bucharest',
   });
+
+  const handleSignIn = useCallback((nextUser) => {
+    setUser(nextUser);
+    try {
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(nextUser));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleSignOut = useCallback(() => {
+    setUser(null);
+    try {
+      localStorage.removeItem(USER_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
@@ -86,11 +116,12 @@ export default function App() {
 
   const handleChangeView = useCallback(
     (nextView) => {
-      if (nextView === activeView) return;
+      const targetView = nextView === activeView && nextView !== 'map' ? 'map' : nextView;
+      if (targetView === activeView) return;
       clearSheetTimers();
-      setActiveView(nextView);
+      setActiveView(targetView);
 
-      if (nextView === 'map') {
+      if (targetView === 'map') {
         if (renderedViewRef.current) {
           setSheetOpen(false);
           sheetTimerRef.current = setTimeout(() => {
@@ -102,13 +133,13 @@ export default function App() {
       }
 
       if (!renderedViewRef.current) {
-        openSheet(nextView);
-      } else if (renderedViewRef.current === nextView) {
+        openSheet(targetView);
+      } else if (renderedViewRef.current === targetView) {
         setSheetOpen(true);
       } else {
         setSheetOpen(false);
         sheetTimerRef.current = setTimeout(() => {
-          openSheet(nextView);
+          openSheet(targetView);
         }, SHEET_SLIDE_MS);
       }
     },
@@ -334,7 +365,7 @@ export default function App() {
         showToast={showToast}
       />
 
-      <TopBar activeView={activeView} onChangeView={handleChangeView} />
+      <TopBar activeView={activeView} onChangeView={handleChangeView} user={user} />
 
       {activeView === 'map' && (
         <MapPanels
@@ -351,7 +382,6 @@ export default function App() {
           onChangeLivePeriod={handleChangeLivePeriod}
           liveStatus={liveStatus}
           livePoint={livePoint}
-          onOpenAbout={() => handleChangeView('about')}
           onSelectLocation={handleSelectLocation}
           mapRef={mapRef}
           showToast={showToast}
@@ -359,7 +389,10 @@ export default function App() {
       )}
 
       {renderedView && (
-        <div className={`view-sheet ${sheetOpen ? 'open' : ''}`}>
+        <div
+          className={`view-sheet ${renderedView === 'account' ? 'view-sheet--modal' : ''} ${sheetOpen ? 'open' : ''}`}
+          onClick={renderedView === 'account' ? () => handleChangeView('map') : undefined}
+        >
           {renderedView === 'alerts' && (
             <AlertsView selectedPoint={selectedPoint} riskLevel={riskLevel} showToast={showToast} />
           )}
@@ -381,8 +414,28 @@ export default function App() {
               showToast={showToast}
             />
           )}
+
+          {renderedView === 'account' && (
+            <AccountView
+              user={user}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+              showToast={showToast}
+            />
+          )}
         </div>
       )}
+
+      <button
+        className={`about-help-btn ${activeView === 'about' ? 'active' : ''}`}
+        type="button"
+        title="About the data"
+        aria-label="About the data"
+        aria-pressed={activeView === 'about'}
+        onClick={() => handleChangeView('about')}
+      >
+        ?
+      </button>
 
       <ThemeFab
         isLightMode={isLightMode}

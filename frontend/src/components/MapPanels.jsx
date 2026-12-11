@@ -8,7 +8,7 @@ const PLAY_STEP_MS = 1800;
 export default function MapPanels({
   selectedPoint, riskLevel, no2Info, nearestHR, layers, setLayers,
   onChangeSeason, livePeriods, livePeriodId, livePeakId, onChangeLivePeriod,
-  liveStatus, livePoint, onOpenAbout, onSelectLocation, mapRef, showToast,
+  liveStatus, livePoint, onSelectLocation, mapRef, showToast,
 }) {
   const [searchValue, setSearchValue] = useState(`${selectedPoint.name}, Bucharest`);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -296,18 +296,6 @@ export default function MapPanels({
         <div className="period-slider-ticks" style={{ justifyContent: 'space-around' }} aria-hidden="true">
           {periodMonths(livePeriods).map((m) => <span key={m}>{m}</span>)}
         </div>
-      </div>
-
-      <div className="bottomleft">
-        <button
-          className="about-help-btn"
-          type="button"
-          title="About the data"
-          aria-label="About the data"
-          onClick={onOpenAbout}
-        >
-          ?
-        </button>
       </div>
 
       <div className="hintpill">Click map to set your location · drag to explore</div>
