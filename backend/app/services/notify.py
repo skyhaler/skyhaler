@@ -1,14 +1,11 @@
-"""Outgoing notifications: email (SMTP) and SMS (Twilio REST API), stdlib only.
+"""Outgoing notifications: email over SMTP, stdlib only.
 
-When a channel is not configured the message is only logged (development mode) and the
-send functions return ``False``.
+When SMTP is not configured the message is only logged (development mode) and the send
+function returns ``False``.
 """
 
-import base64
 import logging
 import smtplib
-import urllib.parse
-import urllib.request
 from email.message import EmailMessage
 
 from app.core.config import settings
@@ -33,26 +30,6 @@ def send_email(to: str, subject: str, body: str) -> bool:
     return True
 
 
-def send_sms(to: str, body: str) -> bool:
-    sid, token = settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN
-    if not (sid and token and settings.TWILIO_FROM):
-        log.warning("[sms not configured] to=%s\n%s", to, body)
-        return False
-    url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
-    data = urllib.parse.urlencode({"To": to, "From": settings.TWILIO_FROM, "Body": body})
-    request = urllib.request.Request(url, data=data.encode())
-    credentials = base64.b64encode(f"{sid}:{token}".encode()).decode()
-    request.add_header("Authorization", f"Basic {credentials}")
-    with urllib.request.urlopen(request, timeout=15):
-        pass
-    return True
-
-
-def notify_user(user, subject: str, text: str) -> dict[str, bool]:
-    """Send ``text`` over the channels the user chose. The alert job will call this."""
-    result: dict[str, bool] = {}
-    if user.notify_email:
-        result["email"] = send_email(user.email, subject, text)
-    if user.notify_sms and user.phone:
-        result["sms"] = send_sms(user.phone, text)
-    return result
+def notify_user(user, subject: str, text: str) -> bool:
+    """Email ``text`` to the user. The alert job will call this."""
+    return send_email(user.email, subject, text)
