@@ -892,7 +892,7 @@
       transform: scale(1.05);
     }
 
-    /* Bottom-Right Period Slider (Illustrative Data only, left of Theme FAB) */
+    /* Bottom-Right Period Slider */
     .period-slider-card {
       position: absolute;
       right: 78px;
@@ -1020,21 +1020,7 @@
       border-radius: 14px;
       border: 1px solid transparent;
       box-shadow: var(--shadow-sm);
-      transition: transform 0.15s ease, filter 0.18s ease, background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
-    }
-
-    .chip-btn:hover {
-      transform: translateY(-1px);
-      filter: brightness(1.06);
-    }
-
-    .chip-btn:active {
-      transform: scale(0.97);
-    }
-
-    .chip-btn.illustrative {
-      background: var(--cta-yellow);
-      color: var(--cta-ink);
+      user-select: none;
     }
 
     .chip-btn.real {
@@ -1047,19 +1033,8 @@
       width: 7px;
       height: 7px;
       border-radius: 50%;
-      background: currentColor;
-      opacity: 0.75;
-    }
-
-    .chip-btn.real .mode-dot {
       background: #6ee7b7;
-      opacity: 1;
       box-shadow: 0 0 8px rgba(110, 231, 183, 0.85);
-    }
-
-    .chip-btn .mode-swap {
-      font-size: 12px;
-      opacity: 0.82;
     }
 
     .hintpill {

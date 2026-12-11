@@ -9,14 +9,9 @@ import ReportView from './components/views/ReportView';
 import ThemeFab from './components/ThemeFab';
 import Toast from './components/Toast';
 import { getModelMetrics, getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
-import { DEMO_DEFAULT_PERIOD, DEMO_PEAK_PERIOD } from './data/bucharestData';
 import {
   EMPTY_FC,
-  computeAmbrosiaRisk,
-  computeNearestHighRisk,
-  computeNo2Level,
   formatPeriodLabel,
-  getPeriod,
   liveNearestHighRisk,
   liveNo2Info,
   liveRiskLevel,
@@ -34,15 +29,11 @@ export default function App() {
 
   const [activeView, setActiveView] = useState('map');
   const [isLightMode, setIsLightMode] = useState(false);
-  const [dataMode, setDataMode] = useState('illustrative');
-  const [periodIndex, setPeriodIndex] = useState(DEMO_DEFAULT_PERIOD);
-  const [season, setSeason] = useState('today');
   const [layers, setLayers] = useState({ s2: true, s5p: false });
-  // Modul Live: perioadele, straturile și riscul în punctul ales, toate din API.
+  // Perioadele, straturile și riscul în punctul ales, toate din API.
   // Fiecare răspuns e păstrat împreună cu cererea lui (key). „Se încarcă” nu e o stare
   // separată: înseamnă doar că cererea curentă nu are încă răspuns.
-  const [liveRequest, setLiveRequest] = useState(0); // crește la fiecare trecere pe Live
-  const [periodsResult, setPeriodsResult] = useState(null); // { request, periods, error }
+  const [periodsResult, setPeriodsResult] = useState(null); // { periods, error }
   const [chosenPeriodId, setChosenPeriodId] = useState(null);
   const [layersResult, setLayersResult] = useState(null); // { key, risk, no2, error }
   const [pointResult, setPointResult] = useState(null); // { key, status: ok | none | error, data }
@@ -73,28 +64,21 @@ export default function App() {
     document.body.classList.toggle('view-secondary', activeView !== 'map');
   }, [activeView]);
 
-  // Modelul încărcat în bază, afișat în textele „Live data”. Se recitește la fiecare trecere
-  // pe Live, ca să urmeze backend-ul repornit pe altă bază. Fără backend rămâne null.
+  // Modelul încărcat în bază, afișat în eticheta „Live data”. Fără backend rămâne null.
   useEffect(() => {
-    let alive = true;
-    getModelMetrics()
+    const controller = new AbortController();
+    getModelMetrics(undefined, { signal: controller.signal })
       .then((m) => {
-        if (alive) setModelVersion(m?.model_version ?? null);
+        if (!controller.signal.aborted) setModelVersion(m?.model_version ?? null);
       })
       .catch(() => {
-        if (alive) setModelVersion(null);
+        if (!controller.signal.aborted) setModelVersion(null);
       });
-    return () => {
-      alive = false;
-    };
-  }, [liveRequest]);
+    return () => controller.abort();
+  }, []);
 
-  const isLive = dataMode === 'real';
-
-  // 1. Perioadele: cerute la trecerea pe Live, până la primul răspuns reușit.
-  const periodsLoaded = periodsResult != null && !periodsResult.error;
+  // 1. Perioadele disponibile în bază.
   useEffect(() => {
-    if (liveRequest === 0 || periodsLoaded) return undefined;
     const controller = new AbortController();
     getPeriods({ signal: controller.signal })
       .then((periods) => {
@@ -102,20 +86,20 @@ export default function App() {
         const sorted = [...periods]
           .sort((a, b) => a.start_date.localeCompare(b.start_date))
           .map((p) => ({ ...p, label: formatPeriodLabel(p) }));
-        setPeriodsResult({ request: liveRequest, periods: sorted, error: null });
+        setPeriodsResult({ periods: sorted, error: null });
       })
       .catch((error) => {
-        if (!controller.signal.aborted) setPeriodsResult({ request: liveRequest, periods: NO_PERIODS, error });
+        if (!controller.signal.aborted) setPeriodsResult({ periods: NO_PERIODS, error });
       });
     return () => controller.abort();
-  }, [liveRequest, periodsLoaded]);
+  }, []);
 
   const livePeriods = periodsResult?.periods ?? NO_PERIODS;
   // Implicit: ultima perioadă, până când utilizatorul alege alta pe slider.
   const livePeriodId = chosenPeriodId ?? livePeriods[livePeriods.length - 1]?.id ?? null;
 
   // 2. Straturile (celulele de risc + pixelii NO2) pentru perioada aleasă.
-  const layersKey = isLive && livePeriodId != null ? `${livePeriodId}|${liveRequest}` : null;
+  const layersKey = livePeriodId != null ? String(livePeriodId) : null;
   useEffect(() => {
     if (layersKey == null) return undefined;
     // Cererea pentru o perioadă depășită se oprește (abort), nu doar se ignoră.
@@ -137,8 +121,8 @@ export default function App() {
 
   // 3. Riscul în punctul ales (click pe hartă, căutare, locația curentă).
   const pointKey =
-    isLive && livePeriodId != null
-      ? `${livePeriodId}|${liveRequest}|${selectedPoint.lat}|${selectedPoint.lng}`
+    livePeriodId != null
+      ? `${livePeriodId}|${selectedPoint.lat}|${selectedPoint.lng}`
       : null;
   useEffect(() => {
     if (pointKey == null) return undefined;
@@ -168,38 +152,19 @@ export default function App() {
     [layersResult]
   );
 
-  let liveStatus = 'idle'; // idle | loading | ready | empty | error
-  if (isLive) {
-    if (!periodsResult || (periodsResult.error && periodsResult.request !== liveRequest)) liveStatus = 'loading';
-    else if (periodsResult.error) liveStatus = 'error';
-    else if (!livePeriods.length) liveStatus = 'empty';
-    else if (layersResult?.key !== layersKey) liveStatus = 'loading';
-    else if (layersResult.error) liveStatus = 'error';
-    else liveStatus = layersResult.risk.features.length ? 'ready' : 'empty';
-  }
+  let liveStatus = 'loading'; // loading | ready | empty | error
+  if (!periodsResult) liveStatus = 'loading';
+  else if (periodsResult.error) liveStatus = 'error';
+  else if (!livePeriods.length) liveStatus = 'empty';
+  else if (layersResult?.key !== layersKey) liveStatus = 'loading';
+  else if (layersResult.error) liveStatus = 'error';
+  else liveStatus = layersResult.risk.features.length ? 'ready' : 'empty';
 
-  const riskPending = isLive && livePoint.status === 'loading';
+  const riskPending = liveStatus === 'loading' || livePoint.status === 'loading';
 
-  const riskLevel = useMemo(
-    () =>
-      isLive
-        ? liveRiskLevel(livePoint)
-        : computeAmbrosiaRisk(selectedPoint, dataMode, periodIndex, season),
-    [isLive, livePoint, selectedPoint, dataMode, periodIndex, season]
-  );
-
-  const no2Info = useMemo(
-    () => (isLive ? liveNo2Info(livePoint) : computeNo2Level(selectedPoint, dataMode, periodIndex)),
-    [isLive, livePoint, selectedPoint, dataMode, periodIndex]
-  );
-
-  const nearestHR = useMemo(
-    () =>
-      isLive
-        ? liveNearestHighRisk(livePoint)
-        : computeNearestHighRisk(selectedPoint, dataMode, periodIndex, season),
-    [isLive, livePoint, selectedPoint, dataMode, periodIndex, season]
-  );
+  const riskLevel = useMemo(() => liveRiskLevel(livePoint), [livePoint]);
+  const no2Info = useMemo(() => liveNo2Info(livePoint), [livePoint]);
+  const nearestHR = useMemo(() => liveNearestHighRisk(livePoint), [livePoint]);
 
   const handleSelectLocation = useCallback((latlng, name = null, sector = null, fly = false) => {
     let resolvedName = name;
@@ -228,17 +193,6 @@ export default function App() {
     }
   }, []);
 
-  const handleToggleDataMode = () => {
-    const next = dataMode === 'illustrative' ? 'real' : 'illustrative';
-    setDataMode(next);
-    if (next === 'real') setLiveRequest((n) => n + 1);
-    showToast(
-      next === 'real'
-        ? `Live data: risk map from the satellite data${modelVersion ? ` (${modelVersion})` : ''}.`
-        : 'Switched to demo data (illustrative).'
-    );
-  };
-
   // useCallback: îl folosește și redarea automată (▶) din MapPanels, într-un effect.
   const handleChangeLivePeriod = useCallback(
     (idx, notify) => {
@@ -259,12 +213,8 @@ export default function App() {
   }, [livePeriods]);
   const peakPeriodId = countedPeakPeriod?.id ?? livePeakId;
 
-  // Din „For city halls”: harta în Live, pe decada terenului, centrată pe el.
+  // Din „For city halls”: harta pe decada terenului, centrată pe el.
   const handleShowPlot = (plot, periodId) => {
-    if (dataMode !== 'real') {
-      setDataMode('real');
-      setLiveRequest((n) => n + 1);
-    }
     setChosenPeriodId(periodId);
     setActiveView('map');
     handleSelectLocation({ lat: plot.lat, lng: plot.lon }, `Plot ${plot.id}`, plot.sector);
@@ -273,7 +223,7 @@ export default function App() {
     showToast(`Plot ${plot.id} · ${plot.sector} · ${plot.area_ha.toFixed(1)} ha.`);
   };
 
-  // „Peak” în Live: decada cu cele mai multe celule „high”. O singură cerere pe tot sezonul
+  // „Peak”: decada cu cele mai multe celule „high”. O singură cerere pe tot sezonul
   // (celulele vin ordonate după risc, deci toate cele „high” intră în primele 50 000);
   // rezultatul se ține minte pentru apăsările următoare.
   const jumpToLivePeak = async () => {
@@ -319,36 +269,15 @@ export default function App() {
     }
   };
 
-  const handleChangePeriod = (idx, notify) => {
-    setPeriodIndex(idx);
-    setSeason(idx === DEMO_PEAK_PERIOD ? 'peak' : 'today');
-    if (notify) {
-      const p = getPeriod(idx);
-      showToast(`Period: ${p.label} (${p.desc}).`);
-    }
-  };
-
   const handleChangeSeason = (nextSeason) => {
-    if (isLive) {
-      // Live: „Latest” = ultima decadă încărcată, „Peak” = decada cu cele mai multe celule „high”.
-      if (nextSeason === 'peak') {
-        jumpToLivePeak();
-      } else if (livePeriods.length) {
-        const last = livePeriods[livePeriods.length - 1];
-        setChosenPeriodId(last.id);
-        showToast(`Latest period: ${last.label}.`);
-      }
-      return;
+    // „Latest” = ultima decadă încărcată, „Peak” = decada cu cele mai multe celule „high”.
+    if (nextSeason === 'peak') {
+      jumpToLivePeak();
+    } else if (livePeriods.length) {
+      const last = livePeriods[livePeriods.length - 1];
+      setChosenPeriodId(last.id);
+      showToast(`Latest period: ${last.label}.`);
     }
-    setSeason(nextSeason);
-    if (dataMode === 'illustrative') {
-      setPeriodIndex(nextSeason === 'peak' ? DEMO_PEAK_PERIOD : DEMO_DEFAULT_PERIOD);
-    }
-    showToast(
-      nextSeason === 'peak'
-        ? 'Showing August–September peak ambrosia zones.'
-        : 'Showing Today view.'
-    );
   };
 
   return (
@@ -360,9 +289,6 @@ export default function App() {
         riskPending={riskPending}
         onMapClick={(lngLat) => handleSelectLocation(lngLat)}
         layers={layers}
-        dataMode={dataMode}
-        periodIndex={periodIndex}
-        season={season}
         liveLayers={liveLayers}
         activeView={activeView}
         showToast={showToast}
@@ -378,11 +304,6 @@ export default function App() {
           nearestHR={nearestHR}
           layers={layers}
           setLayers={setLayers}
-          dataMode={dataMode}
-          onToggleDataMode={handleToggleDataMode}
-          periodIndex={periodIndex}
-          onChangePeriod={handleChangePeriod}
-          season={season}
           onChangeSeason={handleChangeSeason}
           livePeriods={livePeriods}
           livePeriodId={livePeriodId}
@@ -390,6 +311,7 @@ export default function App() {
           onChangeLivePeriod={handleChangeLivePeriod}
           liveStatus={liveStatus}
           livePoint={livePoint}
+          modelVersion={modelVersion}
           onSelectLocation={handleSelectLocation}
           mapRef={mapRef}
           showToast={showToast}

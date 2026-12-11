@@ -5,17 +5,15 @@ import {
   BUCHAREST_ZOOM,
   ESRI_SATELLITE_STYLE,
   RISK_META,
-  SATELLITES,
 } from '../data/bucharestData';
-import { EMPTY_FC, buildSatelliteGeoJSON } from '../utils/geoUtils';
 
-// Modul Live: celulele de 100 m colorate după risk_level, pixelii NO2 (~1,1 km) dedesubt.
+// Celulele de 100 m colorate după risk_level, pixelii NO2 (~1,1 km) dedesubt.
 const LIVE_RISK_COLOR = ['match', ['get', 'risk_level'], 'high', '#d64545', 'medium', '#f0cf48', '#58c987'];
 const LIVE_RISK_OPACITY = ['match', ['get', 'risk_level'], 'high', 0.7, 'medium', 0.5, 0.18];
 const LIVE_NO2_COLOR = ['interpolate', ['linear'], ['get', 'no2_normalized'], 0, '#9658f0', 1, '#f5a623'];
 
-// Textul de la marker (toast + tooltip). În modul Live riscul vine din API cu o mică
-// întârziere: cât timp răspunsul e pe drum, nu se afișează nivelul punctului anterior.
+// Textul de la marker (toast + tooltip). Riscul vine din API cu o mică întârziere:
+// cât timp răspunsul e pe drum, nu se afișează nivelul punctului anterior.
 function riskLabel(riskLevel, pending) {
   if (pending) return 'loading…';
   return riskLevel ? RISK_META[riskLevel].label : 'no data';
@@ -39,9 +37,6 @@ const MapCanvas = forwardRef(function MapCanvas(
     riskPending = false,
     onMapClick,
     layers,
-    dataMode,
-    periodIndex,
-    season,
     liveLayers,
     activeView,
     showToast,
@@ -60,9 +55,6 @@ const MapCanvas = forwardRef(function MapCanvas(
     riskLevel,
     riskPending,
     layers,
-    dataMode,
-    periodIndex,
-    season,
     liveLayers,
   });
 
@@ -74,12 +66,9 @@ const MapCanvas = forwardRef(function MapCanvas(
       riskLevel,
       riskPending,
       layers,
-      dataMode,
-      periodIndex,
-      season,
       liveLayers,
     };
-  }, [selectedPoint, riskLevel, riskPending, layers, dataMode, periodIndex, season, liveLayers]);
+  }, [selectedPoint, riskLevel, riskPending, layers, liveLayers]);
 
   useEffect(() => {
     if (riskPending || !awaitingRiskRef.current) return;
@@ -109,62 +98,9 @@ const MapCanvas = forwardRef(function MapCanvas(
       mapRef.current?.flyTo({ center: BUCHAREST_CENTER, zoom: BUCHAREST_ZOOM, duration: 700 }),
   }));
 
-  const syncSatelliteLayers = (map) => {
-    if (!map || !map.isStyleLoaded()) return;
-    const {
-      dataMode: dm,
-      periodIndex: pi,
-      season: sn,
-      layers: ly,
-    } = latestRef.current;
-    const isLive = dm === 'real';
-
-    // Cercurile ilustrative (demo) apar doar în modul demo.
-    SATELLITES.forEach((sat) => {
-      const sourceId = `sat-${sat.id}-source`;
-      const layerId = `sat-${sat.id}-layer`;
-      const data = isLive ? EMPTY_FC : buildSatelliteGeoJSON(sat.id, dm, pi, sn);
-      const visibility = !isLive && ly[sat.id] ? 'visible' : 'none';
-
-      if (map.getSource(sourceId)) {
-        map.getSource(sourceId).setData(data);
-      } else {
-        map.addSource(sourceId, { type: 'geojson', data });
-      }
-
-      if (map.getLayer(layerId)) {
-        map.setLayoutProperty(layerId, 'visibility', visibility);
-      } else {
-        map.addLayer({
-          id: layerId,
-          type: 'circle',
-          source: sourceId,
-          layout: { visibility },
-          paint: {
-            'circle-radius': [
-              'interpolate',
-              ['exponential', 2],
-              ['zoom'],
-              10, ['get', 'rZ10'],
-              16, ['get', 'rZ16'],
-            ],
-            'circle-color': ['get', 'color'],
-            'circle-opacity': sat.opacity,
-            'circle-blur': sat.blur,
-            'circle-stroke-color': ['get', 'color'],
-            'circle-stroke-width': 1.5,
-            'circle-stroke-opacity': sat.strokeOpacity,
-          },
-        });
-      }
-    });
-
-    syncLiveLayers(map);
-  };
-
   const syncLiveLayers = (map) => {
-    const { dataMode: dm, layers: ly, liveLayers: ll } = latestRef.current;
-    const isLive = dm === 'real';
+    if (!map || !map.isStyleLoaded()) return;
+    const { layers: ly, liveLayers: ll } = latestRef.current;
 
     upsertSource(map, 'live-no2-source', ll.no2);
     upsertSource(map, 'live-risk-source', ll.risk);
@@ -195,8 +131,8 @@ const MapCanvas = forwardRef(function MapCanvas(
       });
     }
 
-    map.setLayoutProperty('live-no2-layer', 'visibility', isLive && ly.s5p ? 'visible' : 'none');
-    map.setLayoutProperty('live-risk-layer', 'visibility', isLive && ly.s2 ? 'visible' : 'none');
+    map.setLayoutProperty('live-no2-layer', 'visibility', ly.s5p ? 'visible' : 'none');
+    map.setLayoutProperty('live-risk-layer', 'visibility', ly.s2 ? 'visible' : 'none');
   };
 
   useEffect(() => {
@@ -247,7 +183,7 @@ const MapCanvas = forwardRef(function MapCanvas(
 
     map.on('click', (e) => onMapClick(e.lngLat));
 
-    const handleReady = () => syncSatelliteLayers(map);
+    const handleReady = () => syncLiveLayers(map);
     map.on('style.load', handleReady);
     map.on('load', handleReady);
     if (map.isStyleLoaded()) {
@@ -273,8 +209,8 @@ const MapCanvas = forwardRef(function MapCanvas(
   }, [selectedPoint.lat, selectedPoint.lng]);
 
   useEffect(() => {
-    syncSatelliteLayers(mapRef.current);
-  }, [dataMode, periodIndex, season, liveLayers, layers]);
+    syncLiveLayers(mapRef.current);
+  }, [liveLayers, layers]);
 
   useEffect(() => {
     if (activeView === 'map' && mapRef.current) {

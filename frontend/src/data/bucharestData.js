@@ -61,48 +61,13 @@ export const places = {
   rahova:           { lat: 44.4055, lng: 26.0655, label: 'Rahova',         sector: 'Sector 5, Bucharest' },
 };
 
-export const ambrosiaSpots = [
-  { name: 'Văcărești / Splai',          lat: 44.3985, lng: 26.1405, sev: 4, size: 195 },
-  { name: 'Militari / Chiajna edge',    lat: 44.4390, lng: 25.9935, sev: 4, size: 200 },
-  { name: 'Pipera / Voluntari edge',    lat: 44.4925, lng: 26.1260, sev: 3, size: 180 },
-  { name: 'Pantelimon / Cernica',       lat: 44.4470, lng: 26.1920, sev: 3, size: 170 },
-  { name: 'Berceni / Popești-Leordeni', lat: 44.3740, lng: 26.1355, sev: 4, size: 185 },
-  { name: 'Crângași / Lacul Morii',     lat: 44.4540, lng: 26.0285, sev: 3, size: 165 },
-  { name: 'Chitila / Bucureștii Noi',   lat: 44.4910, lng: 26.0340, sev: 3, size: 170 },
-  { name: 'Rahova / Bragadiru',         lat: 44.3960, lng: 26.0400, sev: 4, size: 185 },
-];
-
-export const no2Hubs = [
-  { name: 'Piața Unirii',      lat: 44.4268, lng: 26.1025, intensity: 4, size: 185 },
-  { name: 'Piața Victoriei',   lat: 44.4522, lng: 26.0864, intensity: 4, size: 175 },
-  { name: 'Iuliu Maniu',       lat: 44.4340, lng: 26.0260, intensity: 4, size: 175 },
-  { name: 'Pasajul Basarab',   lat: 44.4478, lng: 26.0710, intensity: 4, size: 170 },
-  { name: 'Piața Obor',        lat: 44.4495, lng: 26.1255, intensity: 3, size: 165 },
-  { name: 'Șoseaua Colentina', lat: 44.4630, lng: 26.1430, intensity: 3, size: 160 },
-];
-
 export const RISK_META = {
-  0: { label: 'No data',   guidance: 'No real Ambrosia data connected yet.' },
+  0: { label: 'No data',   guidance: 'No ambrosia risk data available at this location.' },
   1: { label: 'Low',       guidance: 'Low ambrosia risk — favorable conditions for outdoor activities.' },
   2: { label: 'Moderate',  guidance: 'Moderate ambrosia risk — consider limiting morning outdoor exposure.' },
   3: { label: 'High',      guidance: 'High ambrosia risk — keep windows closed and carry allergy medication.' },
   4: { label: 'Very high', guidance: 'Very high ambrosia risk — avoid prolonged outdoor exposure near vacant lots.' },
 };
-
-// Perioadele modului Demo, pe același sezon ca datele reale (iulie–septembrie).
-export const S2_PERIODS = [
-  { key: '2026-07-15', label: 'Mid Jul',   tick: 'Jul',  desc: 'Pre-bloom buildup',   radiusScale: 0.80, sevDelta: -1, activeIndices: [0, 1, 2, 4, 5, 7], no2Delta: 0 },
-  { key: '2026-08-05', label: 'Early Aug', tick: 'Aug',  desc: 'Bloom onset',         radiusScale: 1.00, sevDelta: 0,  activeIndices: [0, 1, 2, 3, 4, 5, 6, 7], no2Delta: 0 },
-  { key: '2026-08-25', label: 'Late Aug',  tick: 'Peak', desc: 'Peak pollination',    radiusScale: 1.25, sevDelta: 1,  activeIndices: [0, 1, 2, 3, 4, 5, 6, 7], no2Delta: -1 },
-  { key: '2026-09-15', label: 'Mid Sep',   tick: 'Sep',  desc: 'Sustained late peak', radiusScale: 1.08, sevDelta: 0,  activeIndices: [0, 1, 2, 3, 4, 5, 6, 7], no2Delta: 1 },
-];
-export const DEMO_DEFAULT_PERIOD = 1; // Early Aug
-export const DEMO_PEAK_PERIOD = 2; // Late Aug
-
-export const SATELLITES = [
-  { id: 's2',  opacity: 0.52, blur: 0.45, strokeOpacity: 0.70 },
-  { id: 's5p', opacity: 0.48, blur: 0.65, strokeOpacity: 0.35 },
-];
 
 export const INITIAL_SAVED_ALERTS = [
   {
@@ -111,7 +76,7 @@ export const INITIAL_SAVED_ALERTS = [
     place: 'Titan',
     threshold: 'Moderate or higher',
     time: '07:00, before I leave',
-    status: 'Moderate now*',
+    status: 'Moderate now',
     statusClass: 'status-mod',
     push: true,
     email: true,
@@ -125,7 +90,7 @@ export const INITIAL_SAVED_ALERTS = [
     place: 'Pipera',
     threshold: 'High or higher',
     time: '08:00',
-    status: 'High now*',
+    status: 'High now',
     statusClass: 'status-high',
     push: true,
     email: false,
@@ -139,7 +104,7 @@ export const INITIAL_SAVED_ALERTS = [
     place: 'Drumul Taberei',
     threshold: 'High or higher',
     time: '07:00, before I leave',
-    status: 'High now*',
+    status: 'High now',
     statusClass: 'status-high',
     push: true,
     email: true,
@@ -147,14 +112,4 @@ export const INITIAL_SAVED_ALERTS = [
     seasonOnly: true,
     includeNo2: false,
   },
-];
-
-export const INITIAL_CITY_PLOTS = [
-  { id: 'B-104', loc: 'Văcărești / Splaiul Unirii',         sector: 'Sector 4', area: '1.8 ha', status: 'Confirmed',         badge: 'status-high', action: 'Assign crew' },
-  { id: 'B-112', loc: 'Iuliu Maniu / Chiajna edge',         sector: 'Sector 6', area: '2.4 ha', status: 'Confirmed',         badge: 'status-high', action: 'Assign crew' },
-  { id: 'B-118', loc: 'Pipera / Fabrica de Glucoză',        sector: 'Sector 2', area: '0.9 ha', status: 'Needs field check', badge: 'status-mod',  action: 'Schedule check' },
-  { id: 'B-121', loc: 'Pantelimon / Cora edge',             sector: 'Sector 2', area: '1.2 ha', status: 'Crew assigned',     badge: 'status-info', action: 'Mark mowed' },
-  { id: 'B-129', loc: 'Chitila / Bucureștii Noi',           sector: 'Sector 1', area: '1.5 ha', status: 'Needs field check', badge: 'status-mod',  action: 'Schedule check' },
-  { id: 'B-134', loc: 'Rahova / Șos. Alexandriei',          sector: 'Sector 5', area: '2.1 ha', status: 'Confirmed',         badge: 'status-high', action: 'Assign crew' },
-  { id: 'B-140', loc: 'Titan / Bulevardul Theodor Pallady', sector: 'Sector 3', area: '0.7 ha', status: 'Mowed',             badge: 'status-low',  action: 'View log' },
 ];
