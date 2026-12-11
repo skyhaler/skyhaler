@@ -1,9 +1,11 @@
 """Citizen reports of untended plots; only admins (city hall staff) can list them."""
 
+import time
+from collections import defaultdict, deque
 from datetime import datetime
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,6 +15,32 @@ from app.api.v1.risk import get_db
 from app.models import Report, User
 
 router = APIRouter(tags=["reports"])
+
+# Anyone may report, so limit spam: at most MAX_REPORTS per client per window. Kept in memory
+# (per backend process, reset on restart), which is enough to stop casual flooding.
+MAX_REPORTS = 10
+WINDOW_SECONDS = 3600
+_recent: dict[str, deque] = defaultdict(deque)
+
+
+def _client_key(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _check_rate_limit(key: str) -> None:
+    now = time.monotonic()
+    hits = _recent[key]
+    while hits and now - hits[0] > WINDOW_SECONDS:
+        hits.popleft()
+    if len(hits) >= MAX_REPORTS:
+        raise HTTPException(
+            status_code=429, detail="Too many reports from this device. Try again later."
+        )
+    hits.append(now)
+
 
 PlotType = Literal[
     "Abandoned plot", "Unmanaged field", "Roadside or rail edge", "Construction site"
@@ -45,10 +73,12 @@ class ReportOut(BaseModel):
 @router.post("/reports", status_code=201)
 def create_report(
     body: ReportCreate,
+    request: Request,
     user: Optional[User] = Depends(optional_user),
     db: Session = Depends(get_db),
 ):
     """Anyone can report a plot; a signed-in reporter is stored with it."""
+    _check_rate_limit(_client_key(request))
     notes = body.notes.strip() if body.notes else None
     report = Report(
         lat=body.lat,

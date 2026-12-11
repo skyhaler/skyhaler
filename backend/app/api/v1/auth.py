@@ -6,7 +6,7 @@ import logging
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -76,6 +76,7 @@ class EmailRequest(BaseModel):
 
 class RegisterRequest(EmailRequest):
     password: str
+    account_type: Literal["citizen", "city_hall"] = "citizen"
 
     @field_validator("password")
     @classmethod
@@ -105,6 +106,16 @@ class SessionOut(BaseModel):
     user: UserOut
 
 
+def _role_for(body: "RegisterRequest") -> str:
+    """Demo choice: anyone who signs up as city hall gets the admin role."""
+    return "admin" if body.account_type == "city_hall" else "user"
+
+
+def _purge_expired(db: Session, now: datetime) -> None:
+    """Expired codes and sessions are useless; delete them whenever a new one is created."""
+    db.execute(delete(AuthToken).where(AuthToken.expires_at < now))
+
+
 def _send_code(db: Session, user: User) -> bool:
     """Create a fresh 6-digit code for the user and email it. Returns False in dev mode."""
     now = _now()
@@ -117,6 +128,7 @@ def _send_code(db: Session, user: User) -> bool:
         raise HTTPException(status_code=429, detail="Wait a minute before requesting a new code.")
 
     code = f"{secrets.randbelow(10**6):06d}"
+    _purge_expired(db, now)
     db.execute(delete(AuthToken).where(AuthToken.user_id == user.id, AuthToken.kind == "code"))
     db.add(
         AuthToken(
@@ -141,6 +153,7 @@ def _send_code(db: Session, user: User) -> bool:
 
 def _open_session(db: Session, user: User) -> SessionOut:
     now = _now()
+    _purge_expired(db, now)
     raw = secrets.token_urlsafe(32)
     db.add(
         AuthToken(
@@ -189,6 +202,7 @@ def require_admin(user: User = Depends(current_user)) -> User:
 
 @router.post("/auth/register")
 def register(body: RegisterRequest, db: Session = Depends(get_db)):
+    role = _role_for(body)
     user = db.scalar(select(User).where(User.email == body.email))
     if user is not None and user.email_verified:
         raise HTTPException(
@@ -199,6 +213,7 @@ def register(body: RegisterRequest, db: Session = Depends(get_db)):
         db.add(user)
     # An unverified account can be registered again (wrong password, lost code).
     user.password_hash = hash_password(body.password)
+    user.role = role
     db.flush()
     return {"delivered": _send_code(db, user)}
 
