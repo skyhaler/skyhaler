@@ -6,10 +6,12 @@ import AlertsView from './components/views/AlertsView';
 import CityHallsView from './components/views/CityHallsView';
 import AboutView from './components/views/AboutView';
 import ReportView from './components/views/ReportView';
+import LoginView from './components/views/LoginView';
 import ThemeFab from './components/ThemeFab';
 import Toast from './components/Toast';
 import { getModelMetrics, getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
 import { DEMO_DEFAULT_PERIOD, DEMO_PEAK_PERIOD } from './data/bucharestData';
+import { clearToken, fetchMe, getToken, logoutRequest, setToken } from './utils/auth';
 import {
   EMPTY_FC,
   computeAmbrosiaRisk,
@@ -51,6 +53,7 @@ export default function App() {
   const peakRequestRef = useRef(null);
   const [kpiWaiting, setKpiWaiting] = useState(13);
   const [toastMsg, setToastMsg] = useState('');
+  const [user, setUser] = useState(null); // utilizatorul autentificat (GET /me) sau null
 
   const [selectedPoint, setSelectedPoint] = useState({
     lat: 44.4215,
@@ -58,6 +61,8 @@ export default function App() {
     name: 'Titan',
     sector: 'Sector 3, Bucharest',
   });
+
+  const isAdmin = user?.role === 'admin';
 
   const showToast = useCallback((msg) => {
     setToastMsg(msg);
@@ -72,6 +77,39 @@ export default function App() {
   useEffect(() => {
     document.body.classList.toggle('view-secondary', activeView !== 'map');
   }, [activeView]);
+
+  // Sesiunea salvată în browser: dacă tokenul mai e valid, utilizatorul rămâne conectat.
+  useEffect(() => {
+    const token = getToken();
+    if (!token) return;
+    fetchMe(token)
+      .then(setUser)
+      .catch(() => clearToken());
+  }, []);
+
+  // „For city halls” e doar pentru admini: dacă utilizatorul pierde accesul, revine pe hartă.
+  useEffect(() => {
+    if (activeView === 'city' && !isAdmin) setActiveView('map');
+  }, [activeView, isAdmin]);
+
+  const handleLogin = (nextUser, token) => {
+    setToken(token);
+    setUser(nextUser);
+    showToast(`Signed in as ${nextUser.email}.`);
+    setActiveView('alerts');
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutRequest(getToken());
+    } catch {
+      // deconectarea locală de mai jos e suficientă
+    }
+    clearToken();
+    setUser(null);
+    showToast('Signed out.');
+    setActiveView('map');
+  };
 
   // Modelul încărcat în bază, afișat în textele „Live data”. Se recitește la fiecare trecere
   // pe Live, ca să urmeze backend-ul repornit pe altă bază. Fără backend rămâne null.
@@ -368,7 +406,12 @@ export default function App() {
         showToast={showToast}
       />
 
-      <TopBar activeView={activeView} onChangeView={setActiveView} />
+      <TopBar
+        activeView={activeView}
+        onChangeView={setActiveView}
+        userEmail={user?.email}
+        isAdmin={isAdmin}
+      />
 
       {activeView === 'map' && (
         <MapPanels
@@ -396,15 +439,27 @@ export default function App() {
         />
       )}
 
+      {activeView === 'login' && (
+        <LoginView
+          user={user}
+          onLogin={handleLogin}
+          onUpdated={setUser}
+          onLogout={handleLogout}
+          onContinue={() => setActiveView('alerts')}
+          showToast={showToast}
+        />
+      )}
+
       {activeView === 'alerts' && (
         <AlertsView selectedPoint={selectedPoint} riskLevel={riskLevel} showToast={showToast} />
       )}
 
-      {activeView === 'city' && (
+      {activeView === 'city' && isAdmin && (
         <CityHallsView
           kpiWaiting={kpiWaiting}
           showToast={showToast}
           onShowPlot={handleShowPlot}
+          isAdmin={user?.role === 'admin'}
         />
       )}
 
