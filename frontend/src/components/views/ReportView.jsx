@@ -62,7 +62,7 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
   const handleSubmit = () => {
     onReportSubmitted();
     setNotes('');
-    showToast(`Demo report submitted (${plotType}). Thank you for helping map Bucharest!`);
+    showToast(`Report submitted (${plotType}). Thank you for helping map Bucharest!`);
   };
 
   return (
