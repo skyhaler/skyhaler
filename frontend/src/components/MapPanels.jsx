@@ -8,7 +8,7 @@ const PLAY_STEP_MS = 1800;
 export default function MapPanels({
   selectedPoint, riskLevel, no2Info, nearestHR, layers, setLayers,
   onChangeSeason, livePeriods, livePeriodId, livePeakId, onChangeLivePeriod,
-  liveStatus, livePoint, modelVersion, onSelectLocation, mapRef, showToast,
+  liveStatus, livePoint, onOpenAbout, onSelectLocation, mapRef, showToast,
 }) {
   const [searchValue, setSearchValue] = useState(`${selectedPoint.name}, Bucharest`);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -174,7 +174,7 @@ export default function MapPanels({
         </label>
         <label className="checkline">
           <input type="checkbox" checked={layers.s5p} onChange={(e) => setLayers((prev) => ({ ...prev, s5p: e.target.checked }))} />
-          <span>NO₂ air quality</span>
+          <span>NO₂ air pollution</span>
           <span className="layer-dot" style={{ background: '#9b6cf2' }} />
         </label>
 
@@ -188,15 +188,21 @@ export default function MapPanels({
           </button>
         </div>
 
-        <div className="label">Pollen risk</div>
-        <div className="legend" aria-hidden="true" />
-        <div className="legendlabels"><span>Low</span><span>Moderate</span><span>High</span><span>Very high</span></div>
+        {layers.s2 && (
+          <div className="legend-wrap">
+            <div className="label">Pollen risk</div>
+            <div className="legend" aria-hidden="true" />
+            <div className="legendlabels"><span>Low</span><span>Moderate</span><span>High</span><span>Very high</span></div>
+          </div>
+        )}
 
-        <div className={`no2-legend-wrap ${layers.s5p ? 'visible' : ''}`}>
-          <div className="label" style={{ marginBottom: 4 }}>NO₂ air quality</div>
-          <div className="legend no2-legend" aria-hidden="true" />
-          <div className="legendlabels"><span>Low</span><span>Moderate</span><span>Elevated</span><span>High</span></div>
-        </div>
+        {layers.s5p && (
+          <div className={`legend-wrap ${layers.s2 ? 'legend-divider' : ''}`}>
+            <div className="label" style={{ marginBottom: 4 }}>NO₂ air pollution</div>
+            <div className="legend no2-legend" aria-hidden="true" />
+            <div className="legendlabels"><span>Low</span><span>Medium</span><span>High</span><span>Very high</span></div>
+          </div>
+        )}
       </aside>
 
       <aside className="panel right" aria-live="polite">
@@ -293,10 +299,15 @@ export default function MapPanels({
       </div>
 
       <div className="bottomleft">
-        <div className="chip-btn real" role="status">
-          <span className="mode-dot" aria-hidden="true" />
-          <span>{modelVersion ? `Live data · ${modelVersion}` : 'Live data'}</span>
-        </div>
+        <button
+          className="about-help-btn"
+          type="button"
+          title="About the data"
+          aria-label="About the data"
+          onClick={onOpenAbout}
+        >
+          ?
+        </button>
       </div>
 
       <div className="hintpill">Click map to set your location · drag to explore</div>

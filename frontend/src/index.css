@@ -650,7 +650,7 @@
     }
 
     .legend.no2-legend {
-      background: linear-gradient(90deg, #8e6cef, #7b48d6, #e06b42, #f5a623);
+      background: linear-gradient(90deg, #3b82f6, #8b5cf6, #d946ef, #ff70b8);
     }
 
     .legendlabels {
@@ -661,15 +661,13 @@
       color: var(--text-secondary);
     }
 
-    .no2-legend-wrap {
+    .legend-wrap {
       margin-top: 14px;
-      padding-top: 12px;
-      border-top: 1px dashed var(--border-subtle);
-      display: none;
     }
 
-    .no2-legend-wrap.visible {
-      display: block;
+    .legend-wrap.legend-divider {
+      padding-top: 12px;
+      border-top: 1px dashed var(--border-subtle);
     }
 
     /* Right Panel Details */
@@ -1013,31 +1011,38 @@
       transition: background-color 0.28s ease, color 0.28s ease;
     }
 
-    .chip-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      font-size: 11px;
-      font-weight: 800;
-      padding: 8px 13px;
-      border-radius: 14px;
-      border: 1px solid transparent;
-      box-shadow: var(--shadow-sm);
-      user-select: none;
-    }
-
-    .chip-btn.real {
-      background: #147a5c;
-      color: #ffffff;
-      border-color: rgba(110, 231, 183, 0.42);
-    }
-
-    .chip-btn .mode-dot {
-      width: 7px;
-      height: 7px;
+    .about-help-btn {
+      width: 34px;
+      height: 34px;
       border-radius: 50%;
-      background: #6ee7b7;
-      box-shadow: 0 0 8px rgba(110, 231, 183, 0.85);
+      border: 1px solid var(--border-panel);
+      background: rgba(14, 26, 22, 0.36);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: var(--text-primary);
+      font-size: 14px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      padding: 0;
+      opacity: 0.78;
+      box-shadow: var(--shadow-sm);
+      transition: opacity 0.18s ease, background-color 0.2s ease, border-color 0.2s ease, transform 0.16s ease;
+    }
+
+    body.light-mode .about-help-btn {
+      background: rgba(255, 255, 255, 0.48);
+    }
+
+    .about-help-btn:hover {
+      opacity: 1;
+      background: var(--pill-bg);
+      border-color: var(--accent);
+      transform: scale(1.06);
+    }
+
+    .about-help-btn:active {
+      transform: scale(0.95);
     }
 
     .hintpill {
@@ -1533,8 +1538,8 @@
     @media (max-width: 1120px) {
       .topnav {
         top: 76px;
-        left: 22px;
-        transform: none;
+        left: 50%;
+        transform: translateX(-50%);
       }
       .panel {
         top: 140px;
@@ -1578,6 +1583,7 @@
         top: 58px;
         left: 10px;
         right: 10px;
+        transform: none;
         overflow-x: auto;
         padding: 4px;
         border-radius: 12px;

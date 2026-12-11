@@ -72,10 +72,10 @@ export function liveNo2Info(livePoint) {
   const v = livePoint.status === 'ok' ? livePoint.data.no2_normalized : null;
   if (v == null) return { label: 'No data', pct: 0, color: 'transparent' };
   const pct = Math.round(Math.min(1, Math.max(0.04, v)) * 100);
-  if (v >= 0.75) return { label: 'High', pct, color: '#ef5350' };
-  if (v >= 0.5) return { label: 'Elevated', pct, color: '#f59e0b' };
-  if (v >= 0.25) return { label: 'Moderate', pct, color: '#eab308' };
-  return { label: 'Low', pct, color: '#34d399' };
+  if (v >= 0.75) return { label: 'Very high', pct, color: '#ff70b8' };
+  if (v >= 0.5) return { label: 'High', pct, color: '#d946ef' };
+  if (v >= 0.25) return { label: 'Medium', pct, color: '#8b5cf6' };
+  return { label: 'Low', pct, color: '#3b82f6' };
 }
 
 export function liveNearestHighRisk(livePoint) {

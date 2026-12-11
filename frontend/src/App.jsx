@@ -8,7 +8,7 @@ import AboutView from './components/views/AboutView';
 import ReportView from './components/views/ReportView';
 import ThemeFab from './components/ThemeFab';
 import Toast from './components/Toast';
-import { getModelMetrics, getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
+import { getNo2, getPeriods, getPointRisk, getRisk, getRiskRange } from './api';
 import {
   EMPTY_FC,
   formatPeriodLabel,
@@ -43,7 +43,6 @@ export default function App() {
   const [layersResult, setLayersResult] = useState(null); // { key, risk, no2, error }
   const [pointResult, setPointResult] = useState(null); // { key, status: ok | none | error, data }
   const [livePeakId, setLivePeakId] = useState(null); // decada cu cele mai multe celule „high”
-  const [modelVersion, setModelVersion] = useState(null); // modelul din bază (/model/metrics), ex. rules-v1 sau rf-v2
   const peakRequestRef = useRef(null);
   const [kpiWaiting, setKpiWaiting] = useState(13);
   const [toastMsg, setToastMsg] = useState('');
@@ -117,19 +116,6 @@ export default function App() {
   );
 
   useEffect(() => clearSheetTimers, [clearSheetTimers]);
-
-  // Modelul încărcat în bază, afișat în eticheta „Live data”. Fără backend rămâne null.
-  useEffect(() => {
-    const controller = new AbortController();
-    getModelMetrics(undefined, { signal: controller.signal })
-      .then((m) => {
-        if (!controller.signal.aborted) setModelVersion(m?.model_version ?? null);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setModelVersion(null);
-      });
-    return () => controller.abort();
-  }, []);
 
   // 1. Perioadele disponibile în bază.
   useEffect(() => {
@@ -325,6 +311,7 @@ export default function App() {
   const handleChangeSeason = (nextSeason) => {
     // „Latest” = ultima decadă încărcată, „Peak” = decada cu cele mai multe celule „high”.
     if (nextSeason === 'peak') {
+      setLayers((prev) => (prev.s2 ? prev : { ...prev, s2: true }));
       jumpToLivePeak();
     } else if (livePeriods.length) {
       const last = livePeriods[livePeriods.length - 1];
@@ -364,7 +351,7 @@ export default function App() {
           onChangeLivePeriod={handleChangeLivePeriod}
           liveStatus={liveStatus}
           livePoint={livePoint}
-          modelVersion={modelVersion}
+          onOpenAbout={() => handleChangeView('about')}
           onSelectLocation={handleSelectLocation}
           mapRef={mapRef}
           showToast={showToast}

@@ -10,7 +10,15 @@ import {
 // Celulele de 100 m colorate după risk_level, pixelii NO2 (~1,1 km) dedesubt.
 const LIVE_RISK_COLOR = ['match', ['get', 'risk_level'], 'high', '#d64545', 'medium', '#f0cf48', '#58c987'];
 const LIVE_RISK_OPACITY = ['match', ['get', 'risk_level'], 'high', 0.7, 'medium', 0.5, 0.18];
-const LIVE_NO2_COLOR = ['interpolate', ['linear'], ['get', 'no2_normalized'], 0, '#9658f0', 1, '#f5a623'];
+const LIVE_NO2_COLOR = [
+  'interpolate',
+  ['linear'],
+  ['get', 'no2_normalized'],
+  0, '#3b82f6',
+  0.33, '#8b5cf6',
+  0.66, '#d946ef',
+  1, '#ff70b8',
+];
 
 // Textul de la marker (toast + tooltip). Riscul vine din API cu o mică întârziere:
 // cât timp răspunsul e pe drum, nu se afișează nivelul punctului anterior.
@@ -111,6 +119,7 @@ const MapCanvas = forwardRef(function MapCanvas(
         id: 'live-no2-layer',
         type: 'fill',
         source: 'live-no2-source',
+        filter: ['>=', ['get', 'no2_normalized'], 0.25],
         paint: {
           'fill-color': LIVE_NO2_COLOR,
           'fill-opacity': 0.35,
