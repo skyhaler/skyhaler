@@ -10,6 +10,26 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
   const [address, setAddress] = useState(`${selectedPoint.lat.toFixed(5)},${selectedPoint.lng.toFixed(5)}`);
   const [plotType, setPlotType] = useState('Abandoned plot');
   const [notes, setNotes] = useState('');
+  const [infoOpen, setInfoOpen] = useState(false);
+  const infoWrapRef = useRef(null);
+
+  useEffect(() => {
+    if (!infoOpen) return undefined;
+    const handleOutside = (e) => {
+      if (infoWrapRef.current && !infoWrapRef.current.contains(e.target)) {
+        setInfoOpen(false);
+      }
+    };
+    const handleKey = (e) => {
+      if (e.key === 'Escape') setInfoOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [infoOpen]);
 
   useEffect(() => {
     const pt = [selectedPoint.lng, selectedPoint.lat];
@@ -67,11 +87,34 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
 
   return (
     <section className="view active" aria-label="Report a plot">
-      <h1>Report a plot</h1>
+      <div className="report-wrap">
+        <h1>Report a plot</h1>
 
-      <div className="viewgrid">
-        <div className="surface">
-          <strong>Where is it?</strong>
+        <div className="surface report-card">
+          <div className="report-card-head">
+            <strong>Where is it?</strong>
+            <div className="report-info-wrap" ref={infoWrapRef}>
+              <button
+                type="button"
+                className={`report-info-btn ${infoOpen ? 'active' : ''}`}
+                aria-label="What happens next"
+                aria-expanded={infoOpen}
+                title="What happens next"
+                onClick={() => setInfoOpen((o) => !o)}
+              >
+                i
+              </button>
+              {infoOpen && (
+                <div className="report-info-popover" role="dialog" aria-label="What happens next">
+                  <strong>What happens next</strong>
+                  <p><b>1. We match it to satellite data.</b></p>
+                  <p><b>2. A field check confirms the species.</b></p>
+                  <p><b>3. The sector hall is notified.</b></p>
+                  <p><b>4. You see the status.</b></p>
+                </div>
+              )}
+            </div>
+          </div>
           <input
             className="field"
             style={{ marginTop: 10 }}
@@ -104,14 +147,6 @@ export default function ReportView({ selectedPoint, onReportSubmitted, showToast
           />
 
           <button className="primary" style={{ marginTop: 14 }} onClick={handleSubmit}>Submit report</button>
-        </div>
-
-        <div className="surface steps">
-          <strong>What happens next</strong>
-          <p><b>1. We match it to satellite data.</b></p>
-          <p><b>2. A field check confirms the species.</b></p>
-          <p><b>3. The sector hall is notified.</b></p>
-          <p><b>4. You see the status.</b></p>
         </div>
       </div>
     </section>

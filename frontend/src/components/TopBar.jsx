@@ -1,7 +1,7 @@
 const NAV_ITEMS = [
   { id: 'map', label: 'Map' },
   { id: 'alerts', label: 'My alerts' },
-  { id: 'city', label: 'For city halls', cityHallOnly: true },
+  { id: 'city', label: 'Reports', cityHallOnly: true },
 ];
 
 export default function TopBar({ activeView, onChangeView, user }) {

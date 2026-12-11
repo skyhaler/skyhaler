@@ -358,7 +358,9 @@ export default function App() {
         selectedPoint={selectedPoint}
         riskLevel={riskLevel}
         riskPending={riskPending}
-        onMapClick={(lngLat) => handleSelectLocation(lngLat)}
+        onMapClick={(lngLat) => {
+          if (activeView === 'map') handleSelectLocation(lngLat);
+        }}
         layers={layers}
         liveLayers={liveLayers}
         activeView={activeView}

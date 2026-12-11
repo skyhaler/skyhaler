@@ -31,6 +31,7 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
   const [plotsResult, setPlotsResult] = useState(null); // { periodId, plots, error }
   const [sectorFilter, setSectorFilter] = useState('all');
   const [workflow, setWorkflow] = useState({}); // `${periodId}:${plotId}` → stare
+  const [dismissed, setDismissed] = useState({}); // `${periodId}:${plotId}` → true (fără ambrozie)
   const [loadError, setLoadError] = useState(null);
 
   // Perioadele (o dată). Implicit: decada cu cele mai multe celule „high”.
@@ -77,8 +78,11 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
     () => (plotsResult?.periodId === activePeriodId ? plotsResult.plots : []),
     [plotsResult, activePeriodId]
   );
-  // Terenurile din afara celor 6 sectoare (marginea hărții) nu intră în listă.
-  const inSectors = useMemo(() => plots.filter((p) => p.sector), [plots]);
+  // Terenurile din afara celor 6 sectoare (marginea hărții) și cele infirmate nu intră în listă.
+  const inSectors = useMemo(
+    () => plots.filter((p) => p.sector && !dismissed[`${activePeriodId}:${plotId(p)}`]),
+    [plots, dismissed, activePeriodId]
+  );
 
   const rows = useMemo(() => {
     const list =
@@ -102,10 +106,13 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
     showToast(`${plot.id} (${plot.place}, ${plot.sector}): ${next.status.toLowerCase()}.`);
   };
 
-  return (
-    <section className="view active" aria-label="For city halls">
-      <h1>For city halls</h1>
+  const handleUnconfirm = (plot) => {
+    setDismissed((prev) => ({ ...prev, [`${activePeriodId}:${plot.id}`]: true }));
+    showToast(`${plot.id} (${plot.place}, ${plot.sector}): no ragweed — removed from priority plots.`);
+  };
 
+  return (
+    <section className="view active" aria-label="Reports">
       <div className="rowstats">
         <div className="surface stat">
           High-risk plots<strong>{loading ? '…' : inSectors.length.toLocaleString('en-US')}</strong>
@@ -177,6 +184,12 @@ export default function CityHallsView({ kpiWaiting, showToast, onShowPlot }) {
                         <button className="secondary" onClick={() => onShowPlot?.(plot, activePeriodId)}>Show on map</button>{' '}
                         {state.action && (
                           <button className="secondary" onClick={() => handleAction(plot)}>{state.action}</button>
+                        )}
+                        {state.action === 'Confirm ragweed' && (
+                          <>
+                            {' '}
+                            <button className="secondary" onClick={() => handleUnconfirm(plot)}>Unconfirm ragweed</button>
+                          </>
                         )}
                       </td>
                     </tr>

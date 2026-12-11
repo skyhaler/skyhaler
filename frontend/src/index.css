@@ -202,6 +202,10 @@
       background: #0d1915;
     }
 
+    body.view-secondary #map {
+      pointer-events: none;
+    }
+
     .maplibregl-map {
       font-family: inherit;
     }
@@ -917,24 +921,25 @@
     /* Map Actions & Bottom Chips */
     .map-actions {
       position: absolute;
-      right: 318px;
-      bottom: 28px;
+      right: 78px;
+      bottom: 98px;
+      width: 228px;
       z-index: 701;
       display: flex;
-      flex-direction: column;
-      gap: 6px;
+      flex-direction: row;
+      gap: 8px;
     }
 
     .map-actions button {
-      width: 40px;
-      height: 40px;
+      flex: 1;
+      height: 36px;
       border: 1px solid var(--border-panel);
       background: var(--pill-bg);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
       border-radius: 11px;
       box-shadow: var(--shadow-sm);
-      font-size: 19px;
+      font-size: 18px;
       font-weight: 700;
       color: var(--text-primary);
       display: grid;
@@ -1546,6 +1551,86 @@
     }
 
     /* Report View */
+    .report-wrap {
+      max-width: 580px;
+      margin: 0 auto;
+    }
+
+    .report-card {
+      margin-top: 18px;
+    }
+
+    .report-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .report-info-wrap {
+      position: relative;
+    }
+
+    .report-info-btn {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      border: 1px solid var(--border-strong);
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 800;
+      font-family: Georgia, 'Times New Roman', serif;
+      font-style: italic;
+      display: grid;
+      place-items: center;
+      padding: 0;
+      line-height: 1;
+      transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+
+    .report-info-btn:hover,
+    .report-info-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .report-info-popover {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      z-index: 30;
+      width: 260px;
+      padding: 14px 16px;
+      border-radius: 13px;
+      background: rgba(14, 24, 20, 0.72);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: #edf5f0;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+    }
+
+    body.light-mode .report-info-popover {
+      background: rgba(20, 34, 28, 0.72);
+      color: #f3f7f4;
+      border-color: rgba(255, 255, 255, 0.16);
+      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+    }
+
+    .report-info-popover strong {
+      display: block;
+      font-size: 13px;
+      margin-bottom: 8px;
+    }
+
+    .report-info-popover p {
+      font-size: 12px;
+      line-height: 1.5;
+      margin: 6px 0 0;
+    }
+
     .reportmap {
       height: 270px;
       background: #0d1915;
@@ -1553,17 +1638,6 @@
       margin-top: 10px;
       border: 1px solid var(--border-subtle);
       overflow: hidden;
-    }
-
-    .steps p {
-      font-size: 13px;
-      line-height: 1.6;
-      color: var(--text-secondary);
-      margin: 12px 0;
-    }
-
-    .steps b {
-      color: var(--text-primary);
     }
 
     /* About View */
@@ -1773,8 +1847,9 @@
         bottom: 24px;
       }
       .map-actions {
-        right: 15px;
-        bottom: 248px;
+        right: 68px;
+        bottom: 256px;
+        width: 204px;
       }
       .about-help-btn {
         top: 112px;
